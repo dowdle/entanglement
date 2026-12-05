@@ -1,0 +1,4 @@
+#!/bin/bash
+# Copy the source tree into the test VM (~/entanglement there) for building.
+D=$(dirname "$(readlink -f "$0")")
+exec rsync -a --delete --exclude target --exclude /vm -e "ssh -i $D/id_ed25519 -p 2222 -o UserKnownHostsFile=$D/known_hosts -o LogLevel=ERROR" "$D/../" dev@127.0.0.1:entanglement/

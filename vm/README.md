@@ -19,3 +19,18 @@ Git.
 Snapshot **clean-desktops**: freshly updated Fedora 45 with GNOME 51.1 and
 Plasma 6.8.4, before anything of Entanglement was installed. Go back to it
 with `virsh -c qemu:///session snapshot-revert entanglement-dev clean-desktops`.
+
+## Building and testing in the VM
+
+This computer has no PipeWire development files, so the agent is built in
+the VM (which has Rust, `pipewire-devel`, `clang-devel`, Xvfb, TigerVNC,
+xdotool):
+
+- `vm/sync.sh` copies the source tree to `~/entanglement` in the VM; then
+  `vm/ssh.sh 'cd entanglement && cargo build --release'`.
+- Test users: `alice` (GNOME, `systemctl start gnome-headless-session@alice`;
+  GDM's helper is relabelled `xdm_exec_t` in the VM) and `bob` (Plasma,
+  `spikes/start_session.py`). `dev` can SSH to alice with its own key.
+- `vm/view-test.sh` (copied to `~/view.sh` in the VM, run as `dev`): SSH
+  tunnel to alice's agent and TigerVNC on a private Xvfb display `:5`;
+  screenshots with `xwd`, input with `xdotool`.

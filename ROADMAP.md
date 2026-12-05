@@ -10,11 +10,22 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
 - Find out which pieces need a logind session, and how the broker can open
   one (PAM with pam_systemd, as a display manager does).
 
-## 1. First working session
-- Session agent: PipeWire screen stream → VNC (RFB) server on a local
-  socket; VNC keyboard and mouse → libei.
-- One user, GNOME, viewed with an existing VNC viewer through an SSH
-  tunnel.
+## 1. First working session — done 2026-12-05
+- Session agent (`agent/`): Mutter remote desktop session with a virtual
+  monitor → PipeWire → VNC (RFB 3.8: raw and ZRLE, changed 64×64 tiles
+  only) on a Unix socket in the user's runtime folder.
+- Keyboard and pointer (buttons, wheel) through Mutter's D-Bus input
+  methods, which take X keysyms directly; held keys and buttons are let go
+  when a viewer disconnects.
+- Tested with TigerVNC through an SSH tunnel: clicking, typing (with
+  Shift), using an application, disconnecting and reconnecting to the
+  unchanged session. Under 1 % CPU and 60 MB for the agent; a full
+  1280×800 screen is about 0.7 MB, small changes a few hundred bytes.
+- Left for later stages: the pointer drawn into the picture (a VNC cursor
+  shape would feel faster), changing the screen size (stage 4), JPEG/H.264
+  for photo-like content (stage 7), libei input (with Plasma, stage 3).
+- Watch: in the very first test the pointer once landed at the left edge
+  instead of where it was sent; it did not happen again in later tests.
 
 ## 2. Broker
 - Log in over SSH, start a session or reconnect to the running one.

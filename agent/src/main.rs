@@ -1,0 +1,124 @@
+//! entanglement-agent: runs inside a user's (headless) desktop session and
+//! serves it over VNC on a private Unix socket.
+//!
+//! SPDX-License-Identifier: GPL-3.0-or-later
+
+mod capture;
+mod frame;
+mod gnome;
+mod input;
+mod pixel;
+mod rfb;
+mod zrle;
+
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+
+const USAGE: &str = "\
+Usage: entanglement-agent [--socket PATH] [--size WIDTHxHEIGHT]
+
+Serves this desktop session's screen over VNC on a Unix socket that only
+this user can open (default: $XDG_RUNTIME_DIR/entanglement/vnc.sock).
+Reach it through SSH, for example:
+    ssh -L 5900:/run/user/1000/entanglement/vnc.sock user@server
+then point a VNC viewer at localhost:5900.
+
+Desktops: GNOME (Plasma comes later).";
+
+struct Options {
+    socket: PathBuf,
+    width: u32,
+    height: u32,
+}
+
+fn options() -> Result<Options> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set: run this inside a session")?;
+    let mut o = Options { socket: PathBuf::from(runtime).join("entanglement/vnc.sock"), width: 1280, height: 800 };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--socket" => o.socket = args.next().context("--socket needs a path")?.into(),
+            "--size" => {
+                let s = args.next().context("--size needs WIDTHxHEIGHT")?;
+                let (w, h) = s.split_once('x').context("--size: use WIDTHxHEIGHT, like 1920x1080")?;
+                o.width = w.parse().context("--size: bad width")?;
+                o.height = h.parse().context("--size: bad height")?;
+                if !(64..=8192).contains(&o.width) || !(64..=8192).contains(&o.height) {
+                    bail!("--size: between 64 and 8192 pixels each way");
+                }
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            _ => bail!("unknown option {a}\n\n{USAGE}"),
+        }
+    }
+    Ok(o)
+}
+
+/// A socket in a folder only this user can enter.
+fn listen(path: &PathBuf) -> Result<UnixListener> {
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    let l = UnixListener::bind(path).with_context(|| format!("cannot listen on {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(l)
+}
+
+/// `ENTANGLEMENT_TRACE=1` logs every input event and screen update.
+pub fn trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("ENTANGLEMENT_TRACE").is_some_and(|v| v != "0"))
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("entanglement-agent: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let o = options()?;
+    let session = gnome::Session::start()?;
+    eprintln!("GNOME remote desktop session started, screen stream {}", session.node);
+    let frames = Arc::new(frame::Frames::default());
+    capture::spawn(session.node, o.width, o.height, frames.clone());
+    let socket = o.socket.clone();
+    session.on_closed(move || {
+        eprintln!("the desktop ended the session");
+        let _ = std::fs::remove_file(&socket);
+        std::process::exit(0);
+    })?;
+
+    for _ in 0..100 {
+        if frames.latest().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let size = frames.latest().map(|f| (f.width, f.height)).context("the desktop sent no picture")?;
+    eprintln!("screen {}×{}", size.0, size.1);
+
+    let listener = listen(&o.socket)?;
+    eprintln!("listening on {}", o.socket.display());
+    let user = std::env::var("USER").unwrap_or_default();
+    let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+    let server = Arc::new(rfb::Server {
+        frames,
+        input: Arc::new(session.input),
+        name: format!("{user}@{} (Entanglement)", host.trim()),
+    });
+    rfb::serve(listener, server)
+}

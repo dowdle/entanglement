@@ -4,3 +4,5 @@ target/
 /vm/*
 !/vm/ssh.sh
 !/vm/README.md
+!/vm/sync.sh
+!/vm/view-test.sh

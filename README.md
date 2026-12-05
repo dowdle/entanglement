@@ -7,8 +7,9 @@ up the same session later from anywhere.
 
 Inspired by how ThinLinc works, but Wayland-native and fully open source.
 
-**Status: early design.** The feasibility tests passed on GNOME and Plasma
-([spikes/README.md](spikes/README.md)); no usable program yet. See
+**Status: early.** The session agent works with GNOME: a headless GNOME
+session can be used with any VNC viewer through an SSH tunnel. There is no
+broker or client yet, so sessions are started by hand. See
 [ROADMAP.md](ROADMAP.md).
 
 ## Goals
@@ -56,7 +57,33 @@ Inspired by how ThinLinc works, but Wayland-native and fully open source.
 
 ## Building
 
-Not yet. The code will be in Rust.
+```
+cargo build --release
+```
+
+Needs Rust and the PipeWire development files (`pipewire-devel` on Fedora,
+`libpipewire-0.3-dev` on Debian/Ubuntu) and clang (for the PipeWire
+bindings). The program is `target/release/entanglement-agent`.
+
+## Trying it (GNOME, by hand)
+
+Inside a user's GNOME session on the server (a headless one, see
+[spikes/start_session.py](spikes/start_session.py), or a normal one):
+
+```
+systemd-run --user --unit=entanglement-agent entanglement-agent --size 1600x900
+```
+
+The agent listens on `$XDG_RUNTIME_DIR/entanglement/vnc.sock`, which only
+that user can open. From the client computer:
+
+```
+ssh -N -L 5900:/run/user/UID/entanglement/vnc.sock user@server
+vncviewer localhost::5900
+```
+
+`ENTANGLEMENT_TRACE=1` makes the agent log every input event and screen
+update.
 
 ## Testing
 
