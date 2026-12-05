@@ -1,6 +1,7 @@
 # Entanglement roadmap
 
-## 0. Can it be done? (feasibility tests in the VM)
+## 0. Can it be done? (feasibility tests in the VM) — done 2026-12-05
+Yes, on both desktops: see [spikes/README.md](spikes/README.md).
 - A headless GNOME Shell session with a virtual monitor, started for a
   user outside of GDM; capture its screen through Mutter's ScreenCast API
   and click into it through the RemoteDesktop API / libei.

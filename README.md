@@ -7,7 +7,9 @@ up the same session later from anywhere.
 
 Inspired by how ThinLinc works, but Wayland-native and fully open source.
 
-**Status: early design.** Nothing works yet; see [ROADMAP.md](ROADMAP.md).
+**Status: early design.** The feasibility tests passed on GNOME and Plasma
+([spikes/README.md](spikes/README.md)); no usable program yet. See
+[ROADMAP.md](ROADMAP.md).
 
 ## Goals
 

@@ -1,0 +1,13 @@
+[package]
+name = "kwin-spike"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+libc = "0.2"
+
+[workspace]

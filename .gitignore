@@ -1,4 +1,4 @@
-/target
+target/
 # The test VM: disk images, keys and its first-boot settings (with a
 # password hash) stay on this computer.
 /vm/*
