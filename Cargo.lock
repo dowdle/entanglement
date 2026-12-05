@@ -321,7 +321,16 @@ dependencies = [
  "anyhow",
  "flate2",
  "pipewire",
+ "serde",
  "zbus",
+]
+
+[[package]]
+name = "entanglement-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
 ]
 
 [[package]]

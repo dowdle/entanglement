@@ -31,6 +31,11 @@ xdotool):
 - Test users: `alice` (GNOME, `systemctl start gnome-headless-session@alice`;
   GDM's helper is relabelled `xdm_exec_t` in the VM) and `bob` (Plasma,
   `spikes/start_session.py`). `dev` can SSH to alice with its own key.
-- `vm/view-test.sh` (copied to `~/view.sh` in the VM, run as `dev`): SSH
-  tunnel to alice's agent and TigerVNC on a private Xvfb display `:5`;
-  screenshots with `xwd`, input with `xdotool`.
+- `vm/view-test.sh` (copy it to `~/view.sh` in the VM with
+  `vm/ssh.sh 'cat > ~/view.sh' < vm/view-test.sh`; `sync.sh` leaves `vm/`
+  out), run as `dev`: TigerVNC on a private Xvfb display `:5`, connected
+  through `socat` + `ssh alice@localhost entanglement-connect` (or `tunnel`
+  for an `ssh -L` to a running agent, `stop` to close); screenshots with
+  `xwd`, input with `xdotool`.
+- The server is installed in the VM with `sudo packaging/install-server.sh`
+  (from `~/entanglement`). `dev` can SSH to `alice` and `bob` with its key.

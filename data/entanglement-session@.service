@@ -1,0 +1,15 @@
+[Unit]
+Description=Entanglement remote desktop session of %i
+Documentation=man:entanglement-connect(1)
+After=systemd-user-sessions.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/entanglement-session %i
+# entanglement-session ends the desktop itself when asked to stop.
+KillMode=process
+TimeoutStopSec=40
+Restart=no
+RuntimeDirectory=entanglement/sessions
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes

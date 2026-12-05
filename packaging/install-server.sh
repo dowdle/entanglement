@@ -1,0 +1,25 @@
+#!/bin/bash
+# Installs a built Entanglement server (cargo build --release) on this
+# computer. Run as root from the source tree. Packages will replace this.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+T=target/release
+install -m 755 $T/entanglement-agent $T/entanglement-connect /usr/bin/
+install -D -m 755 $T/entanglement-session /usr/libexec/entanglement-session
+install -m 644 data/entanglement-session@.service /usr/lib/systemd/system/
+if [ -f /etc/pam.d/system-auth ]; then
+    install -m 644 data/entanglement.pam /etc/pam.d/entanglement
+else
+    echo "warning: no /etc/pam.d/system-auth: write /etc/pam.d/entanglement for this system by hand" >&2
+fi
+install -m 644 data/49-entanglement.rules /usr/share/polkit-1/rules.d/
+install -d -m 755 /etc/entanglement
+[ -e /etc/entanglement/entanglement.conf ] || install -m 644 data/entanglement.conf /etc/entanglement/
+if command -v semanage >/dev/null && selinuxenabled 2>/dev/null; then
+    # Starts user sessions, like a display manager.
+    semanage fcontext -a -t xdm_exec_t /usr/libexec/entanglement-session 2>/dev/null ||
+        semanage fcontext -m -t xdm_exec_t /usr/libexec/entanglement-session
+    restorecon -v /usr/libexec/entanglement-session
+fi
+systemctl daemon-reload
+echo "Entanglement installed. Users connect with: ssh USER@$(hostname) entanglement-connect"

@@ -30,6 +30,38 @@ pub struct Server {
     pub frames: Arc<Frames>,
     pub input: Arc<dyn Input>,
     pub name: String,
+    pub viewers: Viewers,
+}
+
+/// How many viewers are connected and since when, kept in a small file
+/// (`viewers = N`, `since = UNIX TIME`) so the session can be ended after
+/// nobody has been connected for a while.
+pub struct Viewers {
+    file: Option<std::path::PathBuf>,
+    count: Mutex<usize>,
+}
+
+impl Viewers {
+    pub fn new(file: std::path::PathBuf) -> Viewers {
+        let v = Viewers { file: Some(file), count: Mutex::new(0) };
+        v.write(0);
+        v
+    }
+
+    fn change(&self, by: isize) {
+        let mut n = self.count.lock().unwrap();
+        *n = n.saturating_add_signed(by);
+        self.write(*n);
+    }
+
+    fn write(&self, n: usize) {
+        let Some(f) = &self.file else { return };
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let tmp = f.with_extension("new");
+        if std::fs::write(&tmp, format!("viewers = {n}\nsince = {since}\n")).is_ok() {
+            let _ = std::fs::rename(tmp, f);
+        }
+    }
 }
 
 pub fn serve(listener: UnixListener, server: Arc<Server>) -> Result<()> {
@@ -37,10 +69,11 @@ pub fn serve(listener: UnixListener, server: Arc<Server>) -> Result<()> {
         let conn = conn?;
         let server = server.clone();
         std::thread::Builder::new().name("viewer".into()).spawn(move || {
-            eprintln!("viewer connected");
-            match handle(conn, &server) {
-                Ok(()) => eprintln!("viewer disconnected"),
-                Err(e) => eprintln!("viewer disconnected: {e:#}"),
+            // Connections that close before the handshake (such as
+            // entanglement-connect checking that the agent is up) are not
+            // viewers and are not logged.
+            if let Err(e) = handle(conn, &server) {
+                eprintln!("viewer disconnected: {e:#}");
             }
         })?;
     }
@@ -76,8 +109,20 @@ fn handle(mut conn: UnixStream, server: &Server) -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
     let frame = frame.context("no picture of the screen yet")?;
-    handshake(&mut conn, &frame, &server.name)?;
+    if handshake(&mut conn, &frame, &server.name).is_err() {
+        return Ok(());
+    }
+    eprintln!("viewer connected");
+    server.viewers.change(1);
+    let r = serve_viewer(conn, server, &frame);
+    server.viewers.change(-1);
+    if r.is_ok() {
+        eprintln!("viewer disconnected");
+    }
+    r
+}
 
+fn serve_viewer(mut conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> {
     let shared = Arc::new(Mutex::new(Shared {
         format: PixelFormat::NATIVE,
         encodings: vec![ENC_RAW],
@@ -354,7 +399,12 @@ mod tests {
         let frames = Arc::new(Frames::default());
         frames.publish(100, 70, vec![0x00102030; 100 * 70]);
         let log = Arc::new(Log::default());
-        let server = Arc::new(Server { frames: frames.clone(), input: log.clone(), name: "test".into() });
+        let server = Arc::new(Server {
+            frames: frames.clone(),
+            input: log.clone(),
+            name: "test".into(),
+            viewers: Viewers { file: None, count: Mutex::new(0) },
+        });
         let (mut viewer, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
 

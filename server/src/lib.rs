@@ -1,0 +1,378 @@
+//! What `entanglement-session` (root, starts sessions) and
+//! `entanglement-connect` (the user, over SSH) share: the server's
+//! settings, the user's session request, and the session records in
+//! /run/entanglement/sessions.
+//!
+//! SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::BTreeMap;
+use std::ffi::CStr;
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+
+pub const CONFIG_FILE: &str = "/etc/entanglement/entanglement.conf";
+pub const SESSIONS_DIR: &str = "/run/entanglement/sessions";
+
+/// The systemd unit that runs a user's session.
+pub fn unit_name(user: &str) -> String {
+    format!("entanglement-session@{user}.service")
+}
+
+// ------------------------------------------------------------ desktops
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Desktop {
+    Gnome,
+    Plasma,
+}
+
+impl Desktop {
+    pub fn parse(s: &str) -> Result<Desktop> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "gnome" => Ok(Desktop::Gnome),
+            "plasma" | "kde" => Ok(Desktop::Plasma),
+            other => bail!("unknown desktop {other:?} (use gnome or plasma)"),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Desktop::Gnome => "gnome",
+            Desktop::Plasma => "plasma",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Desktop::Gnome => "GNOME",
+            Desktop::Plasma => "KDE Plasma",
+        }
+    }
+}
+
+/// `1600x900` → (1600, 900), within what the desktops and VNC can do.
+pub fn parse_size(s: &str) -> Result<(u32, u32)> {
+    let (w, h) = s.trim().split_once('x').context("a size is WIDTHxHEIGHT, like 1600x900")?;
+    let w: u32 = w.parse().context("bad width")?;
+    let h: u32 = h.parse().context("bad height")?;
+    if !(320..=8192).contains(&w) || !(200..=8192).contains(&h) {
+        bail!("{w}x{h}: the size must be between 320x200 and 8192x8192");
+    }
+    Ok((w, h))
+}
+
+// ------------------------------------------------------------ key = value files
+
+/// `key = value` lines; `#` starts a comment.
+pub fn parse_keys(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect()
+}
+
+// ------------------------------------------------------------ settings
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    /// The most sessions the server runs at once.
+    pub max_sessions: usize,
+    /// End sessions nobody has been connected to for this many minutes
+    /// (0: keep them until the user logs out).
+    pub disconnected_timeout: u64,
+    pub desktop: Desktop,
+    pub size: (u32, u32),
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config { max_sessions: 25, disconnected_timeout: 0, desktop: Desktop::Gnome, size: (1280, 800) }
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Config> {
+        let mut c = Config::default();
+        for (k, v) in parse_keys(text) {
+            match k.as_str() {
+                "max_sessions" => c.max_sessions = v.parse().with_context(|| format!("max_sessions = {v}"))?,
+                "disconnected_timeout" => {
+                    c.disconnected_timeout = v.parse().with_context(|| format!("disconnected_timeout = {v}"))?
+                }
+                "desktop" => c.desktop = Desktop::parse(&v)?,
+                "size" => c.size = parse_size(&v)?,
+                _ => bail!("unknown setting {k:?}"),
+            }
+        }
+        Ok(c)
+    }
+
+    /// The server's settings; the defaults if there is no file. A broken
+    /// file is reported and the defaults are used.
+    pub fn load() -> Config {
+        match fs::read_to_string(CONFIG_FILE) {
+            Ok(t) => Config::parse(&t).unwrap_or_else(|e| {
+                eprintln!("{CONFIG_FILE}: {e:#}; using the defaults");
+                Config::default()
+            }),
+            Err(_) => Config::default(),
+        }
+    }
+}
+
+// ------------------------------------------------------------ the user's request
+
+/// What the user asked for when starting a session (`entanglement-connect
+/// --desktop plasma --size 1920x1080`), written to their runtime folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Request {
+    pub desktop: Option<Desktop>,
+    pub size: Option<(u32, u32)>,
+}
+
+impl Request {
+    pub fn file(runtime_dir: &Path) -> PathBuf {
+        runtime_dir.join("entanglement/request")
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut t = String::new();
+        if let Some(d) = self.desktop {
+            t += &format!("desktop = {}\n", d.name());
+        }
+        if let Some((w, h)) = self.size {
+            t += &format!("size = {w}x{h}\n");
+        }
+        t
+    }
+
+    /// Bad values are left out rather than refusing the session.
+    pub fn parse(text: &str) -> Request {
+        let k = parse_keys(text);
+        Request {
+            desktop: k.get("desktop").and_then(|d| Desktop::parse(d).ok()),
+            size: k.get("size").and_then(|s| parse_size(s).ok()),
+        }
+    }
+}
+
+/// Reads a small file that must belong to `uid`, without following a
+/// symbolic link: root uses this for files in a user's runtime folder.
+pub fn read_user_file(path: &Path, uid: u32) -> Option<String> {
+    let mut f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() || m.uid() != uid || m.len() > 4096 {
+        return None;
+    }
+    let mut s = String::new();
+    f.read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+// ------------------------------------------------------------ session records
+
+/// /run/entanglement/sessions/USER, written by entanglement-session and
+/// readable by everyone (like `who`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Record {
+    pub user: String,
+    pub pid: u32,
+    /// starting, running, ending or error
+    pub state: String,
+    /// What went wrong (state error), for entanglement-connect to show.
+    pub message: String,
+    pub desktop: String,
+    pub size: String,
+    /// The logind session id.
+    pub session: String,
+    pub started: u64,
+}
+
+impl Record {
+    pub fn path(user: &str) -> PathBuf {
+        Path::new(SESSIONS_DIR).join(user)
+    }
+
+    pub fn to_text(&self) -> String {
+        format!(
+            "user = {}\npid = {}\nstate = {}\nmessage = {}\ndesktop = {}\nsize = {}\nsession = {}\nstarted = {}\n",
+            self.user,
+            self.pid,
+            self.state,
+            self.message.replace('\n', " "),
+            self.desktop,
+            self.size,
+            self.session,
+            self.started
+        )
+    }
+
+    pub fn parse(text: &str) -> Record {
+        let k = parse_keys(text);
+        let get = |n: &str| k.get(n).cloned().unwrap_or_default();
+        Record {
+            user: get("user"),
+            pid: get("pid").parse().unwrap_or(0),
+            state: get("state"),
+            message: get("message"),
+            desktop: get("desktop"),
+            size: get("size"),
+            session: get("session"),
+            started: get("started").parse().unwrap_or(0),
+        }
+    }
+
+    pub fn read(user: &str) -> Option<Record> {
+        fs::read_to_string(Record::path(user)).ok().map(|t| Record::parse(&t))
+    }
+
+    /// Writes the record (atomically, readable by everyone).
+    pub fn write(&self) -> Result<()> {
+        let path = Record::path(&self.user);
+        let tmp = path.with_extension("new");
+        fs::write(&tmp, self.to_text())?;
+        fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+        fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    /// The process that runs the session is still there. (It belongs to
+    /// root: for other users "not permitted" also means it exists.)
+    pub fn alive(&self) -> bool {
+        self.pid > 0
+            && self.state != "error"
+            && (unsafe { libc::kill(self.pid as i32, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+    }
+
+    /// All records, live or not.
+    pub fn all() -> Vec<Record> {
+        let Ok(dir) = fs::read_dir(SESSIONS_DIR) else { return vec![] };
+        dir.flatten()
+            .filter(|e| !e.file_name().to_string_lossy().contains('.'))
+            .filter_map(|e| fs::read_to_string(e.path()).ok())
+            .map(|t| Record::parse(&t))
+            .collect()
+    }
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+// ------------------------------------------------------------ users
+
+#[derive(Clone, Debug)]
+pub struct User {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: PathBuf,
+    pub shell: PathBuf,
+}
+
+impl User {
+    fn from_passwd(pw: &libc::passwd) -> User {
+        let s = |p: *const libc::c_char| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        User { name: s(pw.pw_name), uid: pw.pw_uid, gid: pw.pw_gid, home: s(pw.pw_dir).into(), shell: s(pw.pw_shell).into() }
+    }
+
+    pub fn by_name(name: &str) -> Result<User> {
+        let c = std::ffi::CString::new(name)?;
+        let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut buf = vec![0 as libc::c_char; 16384];
+        let mut out = std::ptr::null_mut();
+        let r = unsafe { libc::getpwnam_r(c.as_ptr(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+        if r != 0 || out.is_null() {
+            bail!("there is no user {name:?}");
+        }
+        Ok(User::from_passwd(&pw))
+    }
+
+    pub fn current() -> Result<User> {
+        let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut buf = vec![0 as libc::c_char; 16384];
+        let mut out = std::ptr::null_mut();
+        let r = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+        if r != 0 || out.is_null() {
+            bail!("cannot find out who you are");
+        }
+        Ok(User::from_passwd(&pw))
+    }
+
+    pub fn runtime_dir(&self) -> PathBuf {
+        PathBuf::from(format!("/run/user/{}", self.uid))
+    }
+
+    /// The agent's VNC socket.
+    pub fn socket(&self) -> PathBuf {
+        self.runtime_dir().join("entanglement/vnc.sock")
+    }
+
+    /// The agent's note of how many viewers are connected and since when.
+    pub fn viewers_file(&self) -> PathBuf {
+        self.runtime_dir().join("entanglement/viewers")
+    }
+}
+
+/// The lowest user id of ordinary users (UID_MIN in /etc/login.defs).
+pub fn uid_min() -> u32 {
+    fs::read_to_string("/etc/login.defs")
+        .ok()
+        .and_then(|t| {
+            t.lines().find_map(|l| {
+                let mut w = l.split_whitespace();
+                (w.next() == Some("UID_MIN")).then(|| w.next()?.parse().ok()).flatten()
+            })
+        })
+        .unwrap_or(1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_file() {
+        let c = Config::parse("# comment\nmax_sessions = 10\ndisconnected_timeout = 120 # two hours\ndesktop = KDE\nsize = 1920x1080\n").unwrap();
+        assert_eq!(c, Config { max_sessions: 10, disconnected_timeout: 120, desktop: Desktop::Plasma, size: (1920, 1080) });
+        assert_eq!(Config::parse("").unwrap(), Config::default());
+        assert!(Config::parse("max_session = 3").is_err());
+        assert!(Config::parse("size = 10x10").is_err());
+    }
+
+    #[test]
+    fn requests_and_records_round_trip() {
+        let r = Request { desktop: Some(Desktop::Gnome), size: Some((1600, 900)) };
+        assert_eq!(Request::parse(&r.to_text()), r);
+        // Nonsense is dropped, not trusted.
+        assert_eq!(Request::parse("desktop = ../../x\nsize = 99999x1\n"), Request::default());
+        let rec = Record {
+            user: "alice".into(),
+            pid: 42,
+            state: "error".into(),
+            message: "too many\nsessions".into(),
+            desktop: "gnome".into(),
+            size: "1280x800".into(),
+            session: "7".into(),
+            started: 1_700_000_000,
+        };
+        let back = Record::parse(&rec.to_text());
+        assert_eq!(back.message, "too many sessions");
+        assert_eq!(back.pid, 42);
+        assert_eq!(back.session, "7");
+        assert!(!back.alive());
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("1920x1080").unwrap(), (1920, 1080));
+        assert!(parse_size("1920").is_err());
+        assert!(parse_size("100x100").is_err());
+    }
+}

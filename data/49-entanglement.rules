@@ -1,0 +1,52 @@
+// Entanglement remote desktop sessions.
+
+// Users may start and end their own session (entanglement-connect does,
+// over SSH), and no one else's.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units") {
+        var verb = action.lookup("verb");
+        if (action.lookup("unit") == "entanglement-session@" + subject.user + ".service" &&
+            (verb == "start" || verb == "stop" || verb == "restart")) {
+            return polkit.Result.YES;
+        }
+    }
+    return polkit.Result.NOT_HANDLED;
+});
+
+// Remote sessions have no seat, so desktop background jobs (firmware and
+// software updates, network settings, power off) would ask for an
+// administrator password in them. On a remote desktop server these belong
+// to the administrator: refuse them quietly when the request does not come
+// from someone at the computer's own screen and keyboard ("local").
+//
+// This also applies to SSH logins: an administrator who wants to, say,
+// power off or refresh firmware over SSH uses sudo. (Checking which
+// session a request comes from would need polkit.spawn, which blocks
+// polkit while GNOME starts.) To change this, override it with a rule in
+// /etc/polkit-1/rules.d with a lower number.
+polkit.addRule(function(action, subject) {
+    var quiet = [
+        "org.freedesktop.fwupd.",
+        "org.freedesktop.packagekit.",
+        "org.rpm.dnf.v0.",
+        "org.freedesktop.Flatpak.metadata-update",
+        "org.freedesktop.Flatpak.appstream-update",
+        "org.freedesktop.NetworkManager.",
+        "org.freedesktop.ModemManager1.",
+        "org.freedesktop.login1.power-off",
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.login1.halt",
+        "org.freedesktop.login1.suspend",
+        "org.freedesktop.login1.hibernate",
+        "org.freedesktop.login1.set-reboot",
+    ];
+    if (subject.local) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    for (var i = 0; i < quiet.length; i++) {
+        if (action.id.indexOf(quiet[i]) == 0) {
+            return polkit.Result.NO;
+        }
+    }
+    return polkit.Result.NOT_HANDLED;
+});

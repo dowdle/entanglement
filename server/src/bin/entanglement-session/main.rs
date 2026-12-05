@@ -1,0 +1,297 @@
+//! entanglement-session USER: runs one user's remote desktop session.
+//!
+//! Started by systemd as `entanglement-session@USER.service` (which the user
+//! may start and stop through polkit, see entanglement-connect). It must run
+//! as root and, with SELinux, as a display manager (`xdm_exec_t`).
+//!
+//! 1. checks the user, the session limit and that the user has no other
+//!    desktop session (GNOME and Plasma allow one per user);
+//! 2. opens a PAM session (service `entanglement`), which gives a logind
+//!    session with the user's runtime folder, D-Bus and PipeWire;
+//! 3. starts the desktop with no screen, and the agent, as the user;
+//! 4. waits: restarts the agent if it stops, ends the session after the
+//!    disconnected timeout, and when the desktop logs out closes the session.
+//!
+//! SPDX-License-Identifier: GPL-3.0-or-later
+
+mod pam;
+
+use std::ffi::CString;
+use std::fs;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use entanglement_server::{Config, Desktop, Record, Request, SESSIONS_DIR, User, now, parse_keys, read_user_file, uid_min};
+
+const USAGE: &str = "Usage: entanglement-session USER
+
+Runs USER's Entanglement desktop session. systemd starts it as
+entanglement-session@USER.service; it is not meant to be run by hand.";
+
+const PAM_SERVICE: &str = "entanglement";
+
+/// Plasma: KWin is started by a user unit; a drop-in in the runtime folder
+/// (gone at logout, so normal logins are not affected) gives it a virtual
+/// screen. Runs as the user.
+const PLASMA: &str = r#"d="$XDG_RUNTIME_DIR/systemd/user/plasma-kwin_wayland.service.d"
+mkdir -p "$d" &&
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/kwin_wayland_wrapper --xwayland --virtual --width %s --height %s\n' "$1" "$2" > "$d/entanglement.conf" &&
+systemctl --user daemon-reload
+exec /usr/bin/startplasma-wayland"#;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() != 1 || args[0].starts_with('-') {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    }
+    let name = &args[0];
+    if let Err(e) = run(name) {
+        eprintln!("{e:#}");
+        // Tell entanglement-connect what went wrong.
+        let _ = Record {
+            user: name.clone(),
+            pid: std::process::id(),
+            state: "error".into(),
+            message: format!("{e:#}"),
+            started: now(),
+            ..Default::default()
+        }
+        .write();
+        std::process::exit(1);
+    }
+}
+
+fn run(name: &str) -> Result<()> {
+    let cfg = Config::load();
+    let user = User::by_name(name)?;
+    if user.uid < uid_min() {
+        bail!("{name} is not an ordinary user account");
+    }
+    let request = read_user_file(&Request::file(&user.runtime_dir()), user.uid).map(|t| Request::parse(&t)).unwrap_or_default();
+    let desktop = request.desktop.unwrap_or(cfg.desktop);
+    let (width, height) = request.size.unwrap_or(cfg.size);
+
+    // SIGTERM (systemctl stop) is handled in the main loop; block it from
+    // now on so it cannot interrupt the start.
+    let signals = block_signals();
+
+    fs::create_dir_all(SESSIONS_DIR)?;
+    let mut record = Record {
+        user: user.name.clone(),
+        pid: std::process::id(),
+        state: "starting".into(),
+        desktop: desktop.name().into(),
+        size: format!("{width}x{height}"),
+        started: now(),
+        ..Default::default()
+    };
+    {
+        let lock = fs::File::create("/run/entanglement/lock")?;
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        let others = Record::all().into_iter().filter(|r| r.user != user.name && r.alive()).count();
+        if others >= cfg.max_sessions {
+            bail!("the server is full: it already runs {}, the most it allows", plural(others, "session"));
+        }
+        if let Some(other) = other_desktop_session(&user) {
+            bail!(
+                "you already have {other} on this computer; GNOME and Plasma allow only one desktop session per user, so log out of it first"
+            );
+        }
+        record.write()?;
+    }
+    eprintln!("starting {} ({width}x{height}) for {}", desktop.title(), user.name);
+
+    let xdg_desktop = match desktop {
+        Desktop::Gnome => "gnome",
+        Desktop::Plasma => "KDE",
+    };
+    let pam = pam::Session::open(
+        PAM_SERVICE,
+        &user.name,
+        &[("XDG_SESSION_TYPE", "wayland"), ("XDG_SESSION_CLASS", "user"), ("XDG_SESSION_DESKTOP", xdg_desktop)],
+    )?;
+    let mut env: Vec<(String, String)> = vec![
+        ("PATH".into(), "/usr/local/bin:/usr/bin".into()),
+        ("HOME".into(), user.home.display().to_string()),
+        ("USER".into(), user.name.clone()),
+        ("LOGNAME".into(), user.name.clone()),
+        ("SHELL".into(), user.shell.display().to_string()),
+        ("XDG_SESSION_TYPE".into(), "wayland".into()),
+        ("XDG_CURRENT_DESKTOP".into(), if desktop == Desktop::Gnome { "GNOME" } else { "KDE" }.into()),
+    ];
+    if let Ok(lang) = std::env::var("LANG") {
+        env.push(("LANG".into(), lang));
+    }
+    for (k, v) in pam.env() {
+        env.retain(|(e, _)| *e != k);
+        env.push((k, v));
+    }
+    let runtime = user.runtime_dir().display().to_string();
+    if !env.iter().any(|(k, _)| k == "XDG_RUNTIME_DIR") {
+        env.push(("XDG_RUNTIME_DIR".into(), runtime.clone()));
+    }
+    if !env.iter().any(|(k, _)| k == "DBUS_SESSION_BUS_ADDRESS") {
+        env.push(("DBUS_SESSION_BUS_ADDRESS".into(), format!("unix:path={runtime}/bus")));
+    }
+    record.session = env.iter().find(|(k, _)| k == "XDG_SESSION_ID").map(|(_, v)| v.clone()).unwrap_or_default();
+
+    let (w, h) = (width.to_string(), height.to_string());
+    let mut desktop_proc = match desktop {
+        Desktop::Gnome => spawn_as(&user, &env, "/usr/bin/gnome-session", &[]),
+        Desktop::Plasma => spawn_as(&user, &env, "/bin/sh", &["-c", PLASMA, "sh", &w, &h]),
+    }
+    .context("could not start the desktop")?;
+    let agent_cmd = std::env::var("ENTANGLEMENT_AGENT").unwrap_or_else(|_| "/usr/bin/entanglement-agent".into());
+    let size = format!("{width}x{height}");
+    let start_agent = || spawn_as(&user, &env, &agent_cmd, &["--size", &size]);
+    let mut agent = Some(start_agent().context("could not start the agent")?);
+    record.state = "running".into();
+    record.write()?;
+    eprintln!("session {} running", record.session);
+
+    let mut ending: Option<Instant> = None;
+    let mut agent_starts: Vec<Instant> = vec![Instant::now()];
+    let mut ticks = 0u64;
+    loop {
+        let sig = wait_signal(&signals, Duration::from_secs(1));
+        if sig > 0 && ending.is_none() {
+            eprintln!("asked to end the session (signal {sig})");
+            ending = Some(Instant::now());
+            signal(&desktop_proc, libc::SIGTERM);
+        }
+        if let Some(status) = desktop_proc.try_wait()? {
+            eprintln!("the desktop ended ({status})");
+            break;
+        }
+        if let Some(a) = agent.as_mut()
+            && let Some(status) = a.try_wait()?
+        {
+            agent = None;
+            if ending.is_none() {
+                agent_starts.retain(|t| t.elapsed() < Duration::from_secs(60));
+                if agent_starts.len() >= 5 {
+                    eprintln!("the agent keeps stopping ({status}); not starting it again");
+                } else {
+                    eprintln!("the agent stopped ({status}); starting it again");
+                    agent = start_agent().map_err(|e| eprintln!("could not start the agent: {e}")).ok();
+                    agent_starts.push(Instant::now());
+                }
+            }
+        }
+        if let Some(t) = ending
+            && t.elapsed() > Duration::from_secs(20)
+        {
+            eprintln!("the desktop did not end; stopping it");
+            unsafe { libc::kill(-(desktop_proc.id() as i32), libc::SIGKILL) };
+            let _ = desktop_proc.wait();
+            break;
+        }
+        ticks += 1;
+        if ticks.is_multiple_of(30) && ending.is_none() && cfg.disconnected_timeout > 0 && disconnected_too_long(&user, cfg.disconnected_timeout) {
+            eprintln!("nobody connected for {}: ending the session", plural(cfg.disconnected_timeout as usize, "minute"));
+            ending = Some(Instant::now());
+            signal(&desktop_proc, libc::SIGTERM);
+        }
+    }
+
+    record.state = "ending".into();
+    let _ = record.write();
+    if let Some(mut a) = agent {
+        signal(&a, libc::SIGTERM);
+        for _ in 0..20 {
+            if a.try_wait()?.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = a.kill();
+        let _ = a.wait();
+    }
+    drop(pam);
+    let _ = fs::remove_file(Record::path(&user.name));
+    eprintln!("session ended");
+    Ok(())
+}
+
+/// Starts `program` as the user, in a process group of its own, with the
+/// session's environment.
+fn spawn_as(user: &User, env: &[(String, String)], program: &str, args: &[&str]) -> std::io::Result<Child> {
+    let name = CString::new(user.name.as_str())?;
+    let (uid, gid) = (user.uid, user.gid);
+    let home = if user.home.is_dir() { user.home.clone() } else { "/".into() };
+    let mut cmd = Command::new(program);
+    cmd.args(args).env_clear().envs(env.iter().map(|(k, v)| (k, v))).current_dir(home);
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setsid() < 0
+                || libc::initgroups(name.as_ptr(), gid) != 0
+                || libc::setgid(gid) != 0
+                || libc::setuid(uid) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn()
+}
+
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
+}
+
+fn signal(child: &Child, sig: i32) {
+    unsafe { libc::kill(child.id() as i32, sig) };
+}
+
+fn block_signals() -> libc::sigset_t {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, s);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
+    }
+}
+
+/// The signal that arrived, or 0 when `timeout` passed.
+fn wait_signal(set: &libc::sigset_t, timeout: Duration) -> i32 {
+    let ts = libc::timespec { tv_sec: timeout.as_secs() as _, tv_nsec: timeout.subsec_nanos() as _ };
+    let r = unsafe { libc::sigtimedwait(set, std::ptr::null_mut(), &ts) };
+    r.max(0)
+}
+
+/// Another graphical login session of this user that is not closing (for
+/// example a normal login at the computer), from logind's records.
+fn other_desktop_session(user: &User) -> Option<String> {
+    let u = parse_keys(&fs::read_to_string(format!("/run/systemd/users/{}", user.uid)).ok()?);
+    for id in u.get("sessions")?.split_whitespace() {
+        let Ok(t) = fs::read_to_string(format!("/run/systemd/sessions/{id}")) else { continue };
+        let s = parse_keys(&t);
+        let get = |k: &str| s.get(k).map(String::as_str).unwrap_or("");
+        if matches!(get("type"), "wayland" | "x11" | "mir") && get("class") == "user" && get("state") != "closing" {
+            return Some(if get("service") == PAM_SERVICE {
+                format!("an earlier Entanglement session (session {id}) that is still running")
+            } else {
+                format!("a {} desktop session (session {id}, from {})", get("type"), get("service"))
+            });
+        }
+    }
+    None
+}
+
+/// No viewer has been connected for `minutes` (the agent keeps a note of
+/// how many are connected and since when).
+fn disconnected_too_long(user: &User, minutes: u64) -> bool {
+    let Some(t) = read_user_file(&user.viewers_file(), user.uid) else { return false };
+    let k = parse_keys(&t);
+    let viewers: u64 = k.get("viewers").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let since: u64 = k.get("since").and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
+    viewers == 0 && now().saturating_sub(since) >= minutes * 60
+}

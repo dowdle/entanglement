@@ -27,10 +27,29 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
 - Watch: in the very first test the pointer once landed at the left edge
   instead of where it was sent; it did not happen again in later tests.
 
-## 2. Broker
-- Log in over SSH, start a session or reconnect to the running one.
-- Disconnect leaves the session running; logging out ends it.
-- Session limit (25 by default), idle timeout, one session per user.
+## 2. Sessions over SSH — done 2026-12-05
+- No broker daemon: systemd runs one `entanglement-session@USER` unit per
+  session; `entanglement-session` (root, SELinux `xdm_t`) opens the PAM
+  and logind session (PAM service `entanglement`, `auth` only for root),
+  starts the desktop and the agent as the user, restarts the agent, ends
+  everything at logout.
+- `entanglement-connect` over SSH: starts the user's own unit (polkit),
+  waits for the agent, relays VNC over the SSH connection; `--status`,
+  `--end`, `--socket-path`; errors (server full, other desktop session,
+  expired password) are shown to the user.
+- `/etc/entanglement/entanglement.conf`: `max_sessions` (25),
+  `disconnected_timeout` (minutes, 0 = never), default desktop and size.
+- polkit: no administrator prompts in remote sessions (firmware, software
+  sources, Flatpak metadata, network, power). A rule that asks logind
+  which session a request comes from (`polkit.spawn`) blocked polkit for
+  up to 100 s while GNOME started, so the rule uses "not local" instead.
+- Tested in the VM: start over SSH (3 s), reconnect to the same session,
+  agent restart after a crash, logout from GNOME cleans up, `--end`, the
+  session limit, the disconnected timeout, refusal when the user already
+  has another desktop session.
+- Later: the "screen is being shared" indicator GNOME shows in remote
+  sessions; a Debian PAM file; an SELinux policy module instead of the
+  `xdm_exec_t` label.
 
 ## 3. KDE Plasma
 - The Plasma backend of the session agent; the user picks GNOME or Plasma.

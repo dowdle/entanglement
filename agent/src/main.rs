@@ -91,6 +91,10 @@ fn main() {
 
 fn run() -> Result<()> {
     let o = options()?;
+    let current = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if !current.is_empty() && !current.split(':').any(|d| d == "GNOME") {
+        bail!("this desktop ({current}) is not supported yet: only GNOME so far");
+    }
     let session = gnome::Session::start()?;
     eprintln!("GNOME remote desktop session started, screen stream {}", session.node);
     let frames = Arc::new(frame::Frames::default());
@@ -119,6 +123,7 @@ fn run() -> Result<()> {
         frames,
         input: Arc::new(session.input),
         name: format!("{user}@{} (Entanglement)", host.trim()),
+        viewers: rfb::Viewers::new(o.socket.with_file_name("viewers")),
     });
     rfb::serve(listener, server)
 }

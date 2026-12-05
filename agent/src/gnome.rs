@@ -28,8 +28,21 @@ impl Session {
     pub fn start() -> Result<Session> {
         let conn = Connection::session().context("no D-Bus session bus (is this inside the user's session?)")?;
         let rd_mgr = Proxy::new(&conn, RD, "/org/gnome/Mutter/RemoteDesktop", RD)?;
-        let rd_path: OwnedObjectPath =
-            rd_mgr.call("CreateSession", &()).context("Mutter's remote desktop API is not available (is GNOME running?)")?;
+        // When started together with the desktop, GNOME Shell needs a few
+        // seconds before its remote desktop API appears.
+        let t0 = std::time::Instant::now();
+        let rd_path: OwnedObjectPath = loop {
+            match rd_mgr.call("CreateSession", &()) {
+                Ok(p) => break p,
+                Err(e) if t0.elapsed() < std::time::Duration::from_secs(90) => {
+                    if t0.elapsed().as_secs().is_multiple_of(10) {
+                        eprintln!("waiting for GNOME Shell ({e})");
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                Err(e) => return Err(e).context("Mutter's remote desktop API is not available (is GNOME running?)"),
+            }
+        };
         let rd = Proxy::new(&conn, RD, rd_path, format!("{RD}.Session"))?;
         let id: String = rd.get_property("SessionId")?;
 
