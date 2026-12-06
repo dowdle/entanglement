@@ -5,6 +5,10 @@ entanglement \- connect to your desktop on an Entanglement server
 .B entanglement
 .RB [ \-\-menu\-key
 .IR KEY ]
+.RB [ \-\-h264
+.IR DECODER ]
+.RB [ \-\-scale
+.IR SCALE ]
 .RI [[ USER @] SERVER [: PORT ]]
 .SH DESCRIPTION
 Connects to your desktop session on an Entanglement server over SSH,
@@ -29,6 +33,36 @@ or
 .BR None .
 Full screen, resting the pointer at the top edge brings back the title
 bar and its menu too.
+.TP
+.BI \-\-h264 " DECODER"
+How moving pictures (H.264) are decoded:
+.B auto
+(the default: a hardware decoder if there is one, else software),
+.BR software ,
+.B off
+(no H.264; the server sends still pictures only) or the name of a
+GStreamer decoder element, such as
+.BR vah264dec .
+Try
+.B software
+or
+.B off
+if the client crashes or shows a broken picture while things move.
+.TP
+.BI \-\-scale " SCALE"
+The size of text and windows in the session:
+.B auto
+(the default: as on the screen the window is on, 167 % on a laptop set
+to 167 %, for example) or
+.BR 100 ", " 125 ", " 150 ", " 175 ", " 200 ", " 250 " or " 300
+(percent). The session's screen has as many pixels as the window covers,
+so the picture stays sharp. GNOME and Plasma round the scale to steps of
+their own (Plasma to eighths: 167 % becomes 162.5 %). Viewers that do not
+set a scale, such as the web page, see the session at 100 %.
+.PP
+These options are remembered in
+.I ~/.config/entanglement/client.conf
+.RB ( menu_key ", " h264 ", " scale ).
 .SH ENVIRONMENT
 .TP
 .B ENTANGLEMENT_TRACE=1

@@ -1,11 +1,13 @@
 //! GNOME: Mutter's remote desktop D-Bus API. One remote desktop session
 //! with a screen cast of a virtual monitor (whose size the PipeWire reader
 //! chooses), keyboard and pointer input, and the clipboard through the same
-//! session.
+//! session. The virtual monitor's scale goes through Mutter's display
+//! settings.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use zbus::blocking::{Connection, Proxy};
@@ -27,6 +29,9 @@ pub struct Session {
 pub struct GnomeInput {
     rd: Proxy<'static>,
     stream: String,
+    /// The monitor's scale: Mutter takes pointer positions on the stream
+    /// in logical pixels (screen pixels divided by it).
+    pub scale: Arc<Mutex<f64>>,
 }
 
 impl Session {
@@ -68,7 +73,7 @@ impl Session {
         let msg = added.next().ok_or_else(|| anyhow!("Mutter gave no PipeWire stream"))?;
         let node: u32 = msg.body().deserialize()?;
 
-        Ok(Session { node, input: GnomeInput { rd: rd.clone(), stream: stream_path.to_string() }, rd })
+        Ok(Session { node, input: GnomeInput { rd: rd.clone(), stream: stream_path.to_string(), scale: Arc::new(Mutex::new(1.0)) }, rd })
     }
 
     /// Calls `f` when Mutter ends the session (the user logged out, or
@@ -81,6 +86,141 @@ impl Session {
         });
         Ok(())
     }
+}
+
+const DC: &str = "org.gnome.Mutter.DisplayConfig";
+
+type MonitorSpec = (String, String, String, String);
+type Mode = (String, i32, i32, f64, f64, Vec<f64>, HashMap<String, OwnedValue>);
+type Monitor = (MonitorSpec, Vec<Mode>, HashMap<String, OwnedValue>);
+type LogicalMonitor = (i32, i32, f64, u32, bool, Vec<MonitorSpec>, HashMap<String, OwnedValue>);
+type State = (u32, Vec<Monitor>, Vec<LogicalMonitor>, HashMap<String, OwnedValue>);
+/// ApplyMonitorsConfig's logical monitors: x, y, scale, transform,
+/// primary, (connector, mode, properties).
+type MonitorsConfig = Vec<(i32, i32, f64, u32, bool, Vec<(String, String, HashMap<String, Value<'static>>)>)>;
+
+/// Resizes and scales GNOME's virtual monitor: the PipeWire reader asks
+/// for the size (Mutter makes the monitor that size), and a thread sets
+/// the scale wanted once the monitor has its new size (Mutter may set its
+/// own after a resize).
+///
+/// Mutter takes only scales that leave a whole number of logical pixels
+/// (5/3 needs a width and height that are multiples of 5): with a scale,
+/// the monitor is made a few pixels larger than asked, to such a size, and
+/// the capture cuts the picture to the size asked.
+pub struct Resizer {
+    capture: crate::capture::Resizer,
+    /// The monitor's size and the scale wanted.
+    wanted: Arc<Mutex<(u32, u32, f64)>>,
+    /// The size the viewer asked for.
+    asked: Mutex<(u32, u32)>,
+    wake: Mutex<mpsc::Sender<()>>,
+}
+
+/// GNOME's scales as fractions, from its list (steps of 1/4, and 4/3,
+/// 5/3).
+const SCALES: [(u32, u32); 13] = [(1, 1), (5, 4), (4, 3), (3, 2), (5, 3), (7, 4), (2, 1), (9, 4), (5, 2), (11, 4), (3, 1), (7, 2), (4, 1)];
+
+/// The monitor size for a screen of `width`×`height` at `scale`: rounded
+/// up to multiples of the nearest GNOME scale's numerator.
+fn monitor_size(width: u32, height: u32, scale: f64) -> (u32, u32) {
+    let (p, _) = SCALES
+        .iter()
+        .min_by(|a, b| (a.0 as f64 / a.1 as f64 - scale).abs().total_cmp(&(b.0 as f64 / b.1 as f64 - scale).abs()))
+        .copied()
+        .unwrap_or((1, 1));
+    (width.div_ceil(p) * p, height.div_ceil(p) * p)
+}
+
+impl Resizer {
+    /// `applied`: the input's scale, set to the one the monitor has.
+    /// Without Mutter's display settings the scale stays as it is.
+    pub fn new(capture: crate::capture::Resizer, size: (u32, u32), applied: Arc<Mutex<f64>>) -> Resizer {
+        let wanted = Arc::new(Mutex::new((size.0, size.1, 1.0)));
+        let (wake, woken) = mpsc::channel::<()>();
+        let dc = match Connection::session().and_then(|c| Proxy::new(&c, DC, "/org/gnome/Mutter/DisplayConfig", DC)) {
+            Ok(dc) => dc,
+            Err(e) => {
+                eprintln!("no access to GNOME's display settings ({e}): the scale stays as it is");
+                return Resizer { capture, wanted, asked: Mutex::new(size), wake: Mutex::new(wake) };
+            }
+        };
+        let w = wanted.clone();
+        let thread = std::thread::Builder::new().name("scale".into()).spawn(move || {
+            while woken.recv().is_ok() {
+                while woken.try_recv().is_ok() {}
+                let t0 = Instant::now();
+                loop {
+                    let (width, height, scale) = *w.lock().unwrap();
+                    match apply_scale(&dc, width, height, scale) {
+                        Ok(Some(s)) => {
+                            *applied.lock().unwrap() = s;
+                            break;
+                        }
+                        Ok(None) if t0.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(100)),
+                        Ok(None) => {
+                            eprintln!("GNOME's screen did not become {width}×{height}: scale not set");
+                            break;
+                        }
+                        Err(e) => {
+                            eprintln!("cannot set GNOME's scale to {scale}: {e:#}");
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        if let Err(e) = thread {
+            eprintln!("cannot start the scale thread ({e}): the scale stays as it is");
+        }
+        Resizer { capture, wanted, asked: Mutex::new(size), wake: Mutex::new(wake) }
+    }
+}
+
+impl crate::rfb::Resize for Resizer {
+    fn resize(&self, width: u32, height: u32) -> Result<(u32, u32)> {
+        *self.asked.lock().unwrap() = (width, height);
+        let scale = self.wanted.lock().unwrap().2;
+        let (mw, mh) = monitor_size(width, height, scale);
+        self.capture.crop(Some((width, height)));
+        self.capture.resize(mw, mh)?;
+        // Mutter may choose a scale of its own for the new size: set the
+        // one wanted again.
+        {
+            let mut w = self.wanted.lock().unwrap();
+            (w.0, w.1) = (mw, mh);
+        }
+        let _ = self.wake.lock().unwrap().send(());
+        Ok((width, height))
+    }
+
+    fn set_scale(&self, scale: f64) -> Result<()> {
+        self.wanted.lock().unwrap().2 = scale;
+        // The monitor's size depends on the scale.
+        let (w, h) = *self.asked.lock().unwrap();
+        self.resize(w, h).map(|_| ())
+    }
+}
+
+/// Gives the virtual monitor the supported scale nearest `scale`, once it
+/// is `width`×`height`, and returns that scale (None: not that size yet).
+fn apply_scale(dc: &Proxy, width: u32, height: u32, scale: f64) -> Result<Option<f64>> {
+    let (serial, monitors, logical, _): State = dc.call("GetCurrentState", &())?;
+    // The session has one monitor: the virtual one.
+    let (spec, modes, _) = monitors.into_iter().next().context("GNOME has no monitor")?;
+    let Some(mode) = modes.into_iter().find(|m| (m.1, m.2) == (width as i32, height as i32)) else {
+        return Ok(None);
+    };
+    let chosen = mode.5.iter().copied().min_by(|a, b| (a - scale).abs().total_cmp(&(b - scale).abs())).unwrap_or(1.0);
+    let now = logical.iter().find(|l| l.5.contains(&spec)).map(|l| l.2);
+    if now.is_some_and(|s| (s - chosen).abs() < 0.001) {
+        return Ok(Some(chosen));
+    }
+    let config: MonitorsConfig = vec![(0, 0, chosen, 0, true, vec![(spec.0.clone(), mode.0.clone(), HashMap::new())])];
+    // 1: temporary (not saved in the user's monitors.xml).
+    dc.call::<_, _, ()>("ApplyMonitorsConfig", &(serial, 1u32, config, HashMap::<String, Value>::new()))?;
+    eprintln!("GNOME's screen {width}×{height} at scale {chosen}");
+    Ok(Some(chosen))
 }
 
 /// Text types offered and taken, best first.
@@ -208,7 +348,8 @@ impl GnomeInput {
 
 impl Input for GnomeInput {
     fn pointer_to(&self, x: f64, y: f64) {
-        self.send("NotifyPointerMotionAbsolute", &(self.stream.as_str(), x, y));
+        let scale = *self.scale.lock().unwrap();
+        self.send("NotifyPointerMotionAbsolute", &(self.stream.as_str(), x / scale, y / scale));
     }
 
     fn button(&self, button: u32, pressed: bool) {
@@ -231,6 +372,14 @@ impl Input for GnomeInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_sizes_fit_the_scale() {
+        assert_eq!(monitor_size(2296, 1352, 1.63), (2300, 1355));
+        assert_eq!(monitor_size(2296, 1352, 1.0), (2296, 1352));
+        assert_eq!(monitor_size(1921, 1201, 1.5), (1923, 1203));
+        assert_eq!(monitor_size(1920, 1200, 2.0), (1920, 1200));
+    }
 
     #[test]
     fn mime_types_in_either_shape() {

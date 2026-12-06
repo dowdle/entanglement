@@ -15,18 +15,52 @@ use gstreamer_app as gst_app;
 
 /// Decoders, best first: hardware, then software.
 const DECODERS: [&str; 5] = ["vah264dec", "nvh264dec", "avdec_h264", "openh264dec", "v4l2slh264dec"];
+/// The software ones.
+const SOFTWARE: [&str; 2] = ["avdec_h264", "openh264dec"];
+
+static CHOICE: OnceLock<String> = OnceLock::new();
+
+/// Sets which decoder to use: "auto" (the best one found), "software",
+/// "off" (no H.264) or a GStreamer element's name. Before the first
+/// connection; later calls are ignored.
+pub fn choose(choice: &str) {
+    let c = choice.trim();
+    let _ = CHOICE.set(if c.is_empty() { "auto".into() } else { c.into() });
+}
+
+/// The choice given to [`choose`].
+pub fn choice() -> &'static str {
+    CHOICE.get().map(String::as_str).unwrap_or("auto")
+}
+
+/// Whether `choice` names a decoder setting: auto, software, off or an
+/// element's name.
+pub fn valid_choice(choice: &str) -> bool {
+    !choice.is_empty() && choice.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
 
 /// The decoder this computer has (None: the client does not ask for H.264).
 pub fn decoder() -> Option<&'static str> {
-    static FOUND: OnceLock<Option<&str>> = OnceLock::new();
-    *FOUND.get_or_init(|| {
-        gst::init().ok()?;
-        let d = DECODERS.into_iter().find(|n| gst::ElementFactory::find(n).is_some());
-        if crate::ui::trace() {
-            eprintln!("H.264 decoder: {}", d.unwrap_or("none"));
-        }
-        d
-    })
+    static FOUND: OnceLock<Option<String>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let wanted: Vec<&str> = match choice() {
+                "off" => return None,
+                "auto" => DECODERS.to_vec(),
+                "software" => SOFTWARE.to_vec(),
+                name => vec![name],
+            };
+            gst::init().ok()?;
+            let d = wanted.into_iter().find(|n| gst::ElementFactory::find(n).is_some());
+            if d.is_none() && !matches!(choice(), "auto" | "software") {
+                eprintln!("entanglement: no GStreamer element {}: no H.264", choice());
+            }
+            if crate::ui::trace() {
+                eprintln!("H.264 decoder: {} (setting {})", d.unwrap_or("none"), choice());
+            }
+            d.map(String::from)
+        })
+        .as_deref()
 }
 
 struct Decoder {

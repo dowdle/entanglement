@@ -11,6 +11,11 @@
 //! but keeps rendering itself at its first size; a screen cast of the
 //! region the output covers is drawn at the new size, so after a resize the
 //! agent reads such a region stream instead.
+//!
+//! Scale: the output gets KWin's scale (kscreen-doctor); its mode stays the
+//! size in pixels, the region streamed is the output's logical size drawn
+//! at that scale, and pointer positions are divided by it (fake input
+//! takes logical positions).
 
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
@@ -57,6 +62,8 @@ pub struct Screen {
     current: Arc<Mutex<Option<Stream>>>,
     nodes: mpsc::Receiver<Result<u32, String>>,
     socket: PathBuf,
+    /// The output's scale, shared with the input.
+    scale: Arc<Mutex<f64>>,
 }
 
 /// Resizes the Plasma session's screen (see the module's notes).
@@ -74,6 +81,9 @@ pub struct KdeInput {
     /// key symbol → the key code pressed for it, so the release matches
     /// even if Shift changed the symbol in between.
     held: Mutex<HashMap<u32, u32>>,
+    /// The output's scale: pointer positions in screen pixels are divided
+    /// by it.
+    scale: Arc<Mutex<f64>>,
 }
 
 #[derive(Default)]
@@ -288,7 +298,7 @@ impl Session {
 
         // KWin restores the mode the output had last time (a resized
         // session's); it must be the size KWin draws at.
-        if let Err(e) = set_mode(&socket, width, height) {
+        if let Err(e) = set_mode(&socket, width, height, 1.0) {
             eprintln!("cannot set KWin's screen to {width}×{height}: {e:#}");
         }
         let first = sc.stream_output(&output, POINTER, &qh, ());
@@ -307,7 +317,8 @@ impl Session {
         fake.authenticate("Entanglement".into(), "remote desktop session".into());
         conn.flush()?;
 
-        let input = KdeInput { conn: conn.clone(), fake, keys: st.keys.clone(), held: Mutex::new(HashMap::new()) };
+        let scale = Arc::new(Mutex::new(1.0));
+        let input = KdeInput { conn: conn.clone(), fake, keys: st.keys.clone(), held: Mutex::new(HashMap::new()), scale: scale.clone() };
         let desktop: Option<Box<dyn Desktop>> = match (st.ext_data_control.clone(), st.wlr_data_control.clone(), st.seat.clone()) {
             (Some(m), _, Some(seat)) => Some(Box::new(ext_dc::KdeClipboard::new(m, &seat, &conn, &qh))),
             (None, Some(m), Some(seat)) => Some(Box::new(wlr_dc::KdeClipboard::new(m, &seat, &conn, &qh))),
@@ -322,7 +333,7 @@ impl Session {
         }
         let (tx, nodes) = mpsc::channel();
         st.new_nodes = Some(tx);
-        let screen = Screen { conn: conn.clone(), screencast: sc, qh: qh.clone(), current: st.current.clone(), nodes, socket };
+        let screen = Screen { conn: conn.clone(), screencast: sc, qh: qh.clone(), current: st.current.clone(), nodes, socket, scale };
         // Keep reading KWin's events (keymap changes, the stream closing);
         // when KWin goes away the session is over.
         std::thread::Builder::new().name("kwin".into()).spawn(move || {
@@ -344,21 +355,26 @@ impl Resizer {
     }
 }
 
-impl crate::rfb::Resize for Resizer {
-    fn resize(&self, width: u32, height: u32) -> Result<(u32, u32)> {
-        let s = self.screen.lock().unwrap();
-        if *self.size.lock().unwrap() == (width, height) {
-            return Ok((width, height));
-        }
+impl Resizer {
+    /// Makes the output `width`×`height` pixels at `scale`, and reads a
+    /// stream of it.
+    fn apply(&self, s: &Screen, width: u32, height: u32, scale: f64) -> Result<(u32, u32)> {
+        // Steps of 1/8: KWin's output scales go in steps of 1/120 and the
+        // region stream's scale is a Wayland fixed-point number (1/256);
+        // only these are both, so the stream draws the output exactly.
+        let scale = ((scale * 8.0).round() / 8.0).max(1.0);
         // KWin makes custom modes (CVT timings) only in widths that are
         // multiples of 8: the output gets the next such width, and the
         // stream shows the size asked for (the rest, up to 7 columns at
         // the right, is cut off). Viewers that get another size than they
         // asked for may ask again and again.
-        set_mode(&s.socket, width.div_ceil(8) * 8, height)?;
-        // A region stream of the new size; then the capture moves to it and
-        // the old stream is closed.
-        let stream = s.screencast.stream_region(0, 0, width, height, 1.0, POINTER, &s.qh, ());
+        let scale = set_mode(&s.socket, width.div_ceil(8) * 8, height, scale)?;
+        // A region stream of the new size (in logical pixels, drawn at the
+        // scale; up to a pixel larger, cut off by the capture); then the
+        // capture moves to it and the old stream is closed.
+        let logical = |n: u32| (n as f64 / scale).ceil() as u32;
+        self.capture.crop(Some((width, height)));
+        let stream = s.screencast.stream_region(0, 0, logical(width), logical(height), scale, POINTER, &s.qh, ());
         s.conn.flush()?;
         let node = match s.nodes.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok(node)) => node,
@@ -372,8 +388,29 @@ impl crate::rfb::Resize for Resizer {
             s.conn.flush()?;
         }
         *self.size.lock().unwrap() = (width, height);
-        eprintln!("screen {width}×{height}: stream {node}");
+        *s.scale.lock().unwrap() = scale;
+        eprintln!("screen {width}×{height} at scale {scale}: stream {node}");
         Ok((width, height))
+    }
+}
+
+impl crate::rfb::Resize for Resizer {
+    fn resize(&self, width: u32, height: u32) -> Result<(u32, u32)> {
+        let s = self.screen.lock().unwrap();
+        if *self.size.lock().unwrap() == (width, height) {
+            return Ok((width, height));
+        }
+        let scale = *s.scale.lock().unwrap();
+        self.apply(&s, width, height, scale)
+    }
+
+    fn set_scale(&self, scale: f64) -> Result<()> {
+        let s = self.screen.lock().unwrap();
+        if (*s.scale.lock().unwrap() - scale).abs() < 0.005 {
+            return Ok(());
+        }
+        let (w, h) = *self.size.lock().unwrap();
+        self.apply(&s, w, h, scale).map(|_| ())
     }
 }
 
@@ -385,7 +422,9 @@ struct Output {
     modes: Vec<(String, u32, u32)>,
     /// custom modes in their list order (removing takes the index)
     custom: Vec<(u32, u32)>,
+    /// In logical pixels (the mode's size divided by the scale).
     geometry: (u32, u32),
+    scale: f64,
 }
 
 fn strip_ansi(text: &str) -> String {
@@ -448,6 +487,10 @@ fn parse_output(text: &str) -> Option<Output> {
             && let Some(s) = rest.split_whitespace().nth(1).and_then(size_of)
         {
             o.geometry = s;
+        } else if let Some(rest) = t.strip_prefix("Scale:")
+            && let Ok(s) = rest.trim().parse()
+        {
+            o.scale = s;
         }
     }
     out
@@ -471,10 +514,11 @@ fn output(socket: &std::path::Path) -> Result<Output> {
     parse_output(&kscreen_doctor(socket, &["-o".into()])?).context("kscreen-doctor shows no output")
 }
 
-/// Makes KWin's output `width`×`height`: its own mode of that size, or a
-/// custom one; custom modes of other sizes are then removed, so they do
-/// not pile up in the user's display settings.
-fn set_mode(socket: &std::path::Path, width: u32, height: u32) -> Result<()> {
+/// Makes KWin's output `width`×`height` at `scale`: its own mode of that
+/// size, or a custom one; custom modes of other sizes are then removed, so
+/// they do not pile up in the user's display settings. Returns the scale
+/// KWin took (in steps of 1/120: 1.67 becomes 1.675).
+fn set_mode(socket: &std::path::Path, width: u32, height: u32, scale: f64) -> Result<f64> {
     let mut o = output(socket)?;
     let find = |o: &Output| o.modes.iter().find(|m| (m.1, m.2) == (width, height)).map(|m| m.0.clone());
     let id = match find(&o) {
@@ -486,14 +530,19 @@ fn set_mode(socket: &std::path::Path, width: u32, height: u32) -> Result<()> {
         }
     };
     kscreen_doctor(socket, &[format!("output.{}.mode.{id}", o.name)])?;
+    if (o.scale - scale).abs() > 0.005 {
+        kscreen_doctor(socket, &[format!("output.{}.scale.{scale}", o.name)])?;
+    }
+    // KWin rounds the logical size its own way: a pixel either way.
+    let near = |logical: u32, pixels: u32, scale: f64| (logical as f64 - pixels as f64 / scale).abs() <= 1.0;
     let t0 = Instant::now();
     loop {
         o = output(socket)?;
-        if o.geometry == (width, height) {
+        if (o.scale - scale).abs() < 0.01 && near(o.geometry.0, width, o.scale) && near(o.geometry.1, height, o.scale) {
             break;
         }
         if t0.elapsed() > Duration::from_secs(3) {
-            bail!("KWin's screen did not become {width}×{height}");
+            bail!("KWin's screen did not become {width}×{height} at scale {scale}");
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -502,7 +551,7 @@ fn set_mode(socket: &std::path::Path, width: u32, height: u32) -> Result<()> {
             kscreen_doctor(socket, &[format!("output.{}.removeCustomMode.{i}", o.name)])?;
         }
     }
-    Ok(())
+    Ok(o.scale)
 }
 
 impl KdeInput {
@@ -518,7 +567,8 @@ impl Input for KdeInput {
         if crate::trace() {
             eprintln!("input: pointer {x} {y}");
         }
-        self.fake.pointer_motion_absolute(x, y);
+        let scale = *self.scale.lock().unwrap();
+        self.fake.pointer_motion_absolute(x / scale, y / scale);
         self.flush();
     }
 
@@ -604,6 +654,7 @@ mod tests {
         assert_eq!(o.modes, [("1".into(), 1280, 800), ("2".into(), 1600, 900), ("3".into(), 1500, 800)]);
         assert_eq!(o.custom, [(1600, 900), (1500, 800)]);
         assert_eq!(o.geometry, (1600, 900));
+        assert_eq!(o.scale, 1.0);
         let none = parse_output("Output: 1 Virtual-0 x\n\tModes:  1:1280x800@60.00*!\n\tCustom modes: None\n\tGeometry: 0,0 1280x800\n").unwrap();
         assert!(none.custom.is_empty());
     }

@@ -30,6 +30,36 @@ fn menu_key_index(name: &str) -> usize {
     MENU_KEYS.iter().position(|k| k.0.eq_ignore_ascii_case(name)).unwrap_or(0)
 }
 
+/// Session scales: the setting's value and its label (the first one
+/// follows this computer's screen).
+const SCALES: [(&str, &str); 8] = [
+    ("auto", "As on this computer"),
+    ("100", "100 %"),
+    ("125", "125 %"),
+    ("150", "150 %"),
+    ("175", "175 %"),
+    ("200", "200 %"),
+    ("250", "250 %"),
+    ("300", "300 %"),
+];
+
+/// A session scale setting: "auto" or one of the percentages in SCALES
+/// ("150", "150%").
+pub fn scale_setting(text: &str) -> Option<String> {
+    let t = text.trim().trim_end_matches('%').trim().to_ascii_lowercase();
+    SCALES.iter().find(|k| k.0 == t).map(|k| k.0.to_string())
+}
+
+/// The scale of the screen `w` is on (fractional: 1.25, 1.5, 1.67…), in
+/// screen pixels per window pixel.
+fn device_scale(w: &impl IsA<gtk::Widget>) -> f64 {
+    w.native()
+        .and_then(|n| n.surface())
+        .map(|s| s.scale())
+        .filter(|s| *s > 0.0)
+        .unwrap_or_else(|| w.scale_factor().max(1) as f64)
+}
+
 struct Login {
     window: adw::ApplicationWindow,
     server: adw::EntryRow,
@@ -37,6 +67,7 @@ struct Login {
     desktop: adw::ComboRow,
     screen: adw::ComboRow,
     menu_key: adw::ComboRow,
+    scale: adw::ComboRow,
     status: gtk::Label,
     spinner: gtk::Spinner,
     button: gtk::Button,
@@ -91,9 +122,14 @@ pub struct Ui {
     /// The server takes the keyboard layout; the one it was sent last.
     layout_offered: Cell<bool>,
     layout_sent: RefCell<Option<String>>,
+    /// The session's scale in percent (0: as this computer's screen).
+    scale: Cell<u16>,
+    /// The server takes a scale for the session; the one it was sent last.
+    scale_offered: Cell<bool>,
+    scale_sent: Cell<u16>,
 }
 
-pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<String>) {
+pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<String>, h264: Option<String>, scale: Option<String>) {
     // Black around the remote screen when the window's shape differs.
     let css = gtk::CssProvider::new();
     // The title bar, when it comes back over the picture in full screen,
@@ -108,6 +144,13 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
     let mut settings = Settings::load();
     if let Some(k) = menu_key {
         settings.menu_key = k;
+    }
+    if let Some(h) = h264 {
+        settings.h264 = h;
+    }
+    crate::h264::choose(&settings.h264);
+    if let Some(s) = scale {
+        settings.scale = s;
     }
     if let Some(s) = server {
         match s.split_once('@') {
@@ -137,6 +180,9 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
         read_only: Cell::new(settings.read_only),
         clipboard: Cell::new(settings.clipboard),
         layout_offered: Cell::new(false),
+        scale: Cell::new(0),
+        scale_offered: Cell::new(false),
+        scale_sent: Cell::new(0),
         layout_sent: RefCell::new(None),
     });
     // The session's layout follows when this computer's changes.
@@ -219,7 +265,15 @@ impl Login {
         fields.add(&user);
         fields.add(&desktop);
         fields.add(&screen);
+        let scale_labels: Vec<&str> = SCALES.iter().map(|k| k.1).collect();
+        let scale = adw::ComboRow::builder()
+            .title("Session scale")
+            .subtitle("The size of text and windows in the session")
+            .model(&gtk::StringList::new(&scale_labels))
+            .selected(SCALES.iter().position(|k| k.0 == s.scale).unwrap_or(0) as u32)
+            .build();
         fields.add(&menu_key);
+        fields.add(&scale);
         body.append(&fields);
 
         let button = gtk::Button::with_label("Connect");
@@ -240,7 +294,7 @@ impl Login {
 
         view.set_content(Some(&body));
         window.set_content(Some(&view));
-        Login { window, server, user, desktop, screen, menu_key, status, spinner, button, fields }
+        Login { window, server, user, desktop, screen, menu_key, scale, status, spinner, button, fields }
     }
 
     fn busy(&self, busy: bool) {
@@ -274,12 +328,14 @@ impl Ui {
             .surface()
             .and_then(|s| display.monitor_at_surface(&s))
             .or_else(|| display.monitors().item(0).and_downcast::<gdk::Monitor>());
-        let (mw, mh, scale) = monitor.map(|m| (m.geometry().width(), m.geometry().height(), m.scale_factor())).unwrap_or((1280, 800, 1));
+        // The monitor's own (fractional) scale: its size in screen pixels.
+        let (mw, mh, scale) = monitor.map(|m| (m.geometry().width(), m.geometry().height(), m.scale())).unwrap_or((1280, 800, 1.0));
+        let px = |n: i32| (n as f64 * scale).round() as i32;
         let (w, h) = if full {
-            (mw * scale, mh * scale)
+            (px(mw), px(mh))
         } else {
             // Room for the desktop's panels and the window's title bar.
-            ((mw * 9 / 10) * scale / 8 * 8, (mh * 9 / 10 - 50) * scale / 8 * 8)
+            (px(mw * 9 / 10) / 8 * 8, px(mh * 9 / 10 - 50) / 8 * 8)
         };
         (w.max(320), h.max(200))
     }
@@ -324,6 +380,8 @@ impl Ui {
         self.logging_out.set(false);
         let key = (l.menu_key.selected() as usize).min(MENU_KEYS.len() - 1);
         self.menu_key.set(key);
+        let scale = SCALES[(l.scale.selected() as usize).min(SCALES.len() - 1)].0;
+        self.scale.set(scale.parse().unwrap_or(0));
         Settings {
             server,
             user,
@@ -336,10 +394,14 @@ impl Ui {
             shared_folder: self.shared_folder.borrow().as_ref().map(|f| f.display().to_string()).unwrap_or_default(),
             read_only: self.read_only.get(),
             clipboard: self.clipboard.get(),
+            h264: crate::h264::choice().into(),
+            scale: scale.into(),
         }
         .save();
         self.resize_refused.set(false);
         self.layout_offered.set(false);
+        self.scale_offered.set(false);
+        self.scale_sent.set(0);
         self.layout_sent.replace(None);
         l.busy(true);
         l.status.set_text("Connecting…");
@@ -407,6 +469,8 @@ impl Ui {
                 self.layout_offered.set(true);
                 self.send_layout();
             }
+            // The viewer's tick sends it (it knows the screen's scale).
+            Event::ScaleOffered => self.scale_offered.set(true),
             Event::Bell => {
                 if let Some(v) = &*self.viewer.borrow() {
                     v.picture.error_bell();
@@ -555,12 +619,12 @@ impl Ui {
     fn show_viewer(self: &Rc<Self>, name: &str) {
         let Some(conn) = self.conn.borrow().clone() else { return };
         let (w, h, full) = self.asked.get();
-        let scale = self.login.window.scale_factor().max(1);
+        let scale = device_scale(&self.login.window);
         let window = adw::ApplicationWindow::builder()
             .application(&self.app)
             .title(name)
-            .default_width(w / scale)
-            .default_height(h / scale + 46)
+            .default_width((w as f64 / scale).round() as i32)
+            .default_height((h as f64 / scale).round() as i32 + 46)
             .build();
         let picture = gtk::Picture::new();
         // Smaller than the window: shown as it is (sharp), not stretched.
@@ -837,8 +901,26 @@ impl Ui {
             if let Some(v) = &*ui.viewer.borrow() {
                 v.pointer_follow();
             }
-            let scale = p.scale_factor().max(1) as usize;
-            let want = ((p.width().max(0) as usize * scale).clamp(320, 8192), (p.height().max(0) as usize * scale).clamp(200, 8192));
+            // Screen pixels: the window's size times the screen's own
+            // (maybe fractional) scale.
+            let scale = device_scale(p);
+            let px = |n: i32| (n.max(0) as f64 * scale).round() as usize;
+            let want = (px(p.width()).clamp(320, 8192), px(p.height()).clamp(200, 8192));
+            // The session's scale: as this screen's, or as chosen. Sent
+            // when it changes (the window moved to another screen).
+            if ui.scale_offered.get() {
+                let pct = match ui.scale.get() {
+                    0 => (scale * 100.0).round().clamp(100.0, 400.0) as u16,
+                    p => p,
+                };
+                if pct != ui.scale_sent.get() {
+                    ui.scale_sent.set(pct);
+                    if trace() {
+                        eprintln!("session scale {pct} % (this screen {} %)", (scale * 1000.0).round() / 10.0);
+                    }
+                    conn.set_scale(pct);
+                }
+            }
             if p.width() <= 0 || p.height() <= 0 {
                 return glib::ControlFlow::Continue;
             }
@@ -924,7 +1006,7 @@ impl Viewer {
     /// the picture is scaled down to fit the window.
     fn pointer_scale(&self) -> f64 {
         let (sw, sh) = self.size.get();
-        let scale = self.picture.scale_factor().max(1) as f64;
+        let scale = device_scale(&self.picture);
         let (pw, ph) = (self.picture.width(), self.picture.height());
         let mut k = 1.0 / scale;
         if sw > 0 && sh > 0 && pw > 0 && ph > 0 {
@@ -952,6 +1034,12 @@ impl Viewer {
         let cursor = gdk::Cursor::from_callback(
             move |_, _, _, cw, ch, chx, chy| {
                 (*cw, *ch, *chx, *chy) = (w, h, hx, hy);
+                // GTK takes the returned texture's reference (transfer
+                // full), but gdk4 0.9's binding hands it over without one
+                // and drops ours: give GTK a reference of its own, or the
+                // texture is freed twice (a crash when the pointer
+                // picture changes on a scaled screen).
+                std::mem::forget(texture.clone());
                 texture.clone()
             },
             None,

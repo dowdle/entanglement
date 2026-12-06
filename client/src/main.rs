@@ -17,7 +17,8 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 const USAGE: &str = "\
-Usage: entanglement [--menu-key KEY] [[USER@]SERVER[:PORT]]
+Usage: entanglement [--menu-key KEY] [--h264 DECODER] [--scale SCALE]
+                    [[USER@]SERVER[:PORT]]
 
 Connects to your desktop session on an Entanglement server over SSH,
 starting it if needed. ssh's own settings apply (~/.ssh/config, keys, the
@@ -26,7 +27,16 @@ SSH agent).
   --menu-key KEY   the key that opens the menu in the remote screen:
                    F8 (the default), F9, F10, F11, F12, Pause or None.
                    Full screen, the pointer resting at the top edge
-                   brings back the title bar and its menu too.";
+                   brings back the title bar and its menu too.
+  --h264 DECODER   how moving pictures are decoded: auto (the default:
+                   hardware if there is any, else software), software,
+                   off (no H.264; still pictures only) or the name of a
+                   GStreamer decoder element, such as vah264dec.
+  --scale SCALE    the size of text and windows in the session: auto
+                   (the default: as on this computer's screen), 100,
+                   125, 150, 175, 200, 250 or 300 (percent).
+
+These are remembered for the next start.";
 
 fn main() -> glib::ExitCode {
     // Run by ssh to ask for a password or a new host key.
@@ -37,6 +47,8 @@ fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let mut server = None;
     let mut menu_key = None;
+    let mut h264 = None;
+    let mut scale = None;
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -44,6 +56,20 @@ fn main() -> glib::ExitCode {
                 Some(k) => menu_key = Some(k.to_string()),
                 None => {
                     eprintln!("--menu-key: F8, F9, F10, F11, F12, Pause or None");
+                    return glib::ExitCode::FAILURE;
+                }
+            },
+            "--h264" => match it.next().filter(|d| h264::valid_choice(d)) {
+                Some(d) => h264 = Some(d.to_string()),
+                None => {
+                    eprintln!("--h264: auto, software, off or a GStreamer element's name");
+                    return glib::ExitCode::FAILURE;
+                }
+            },
+            "--scale" => match it.next().and_then(|s| ui::scale_setting(s)) {
+                Some(s) => scale = Some(s),
+                None => {
+                    eprintln!("--scale: auto, 100, 125, 150, 175, 200, 250 or 300");
                     return glib::ExitCode::FAILURE;
                 }
             },
@@ -71,7 +97,7 @@ fn main() -> glib::ExitCode {
         // The window icon where the desktop does not take it from the
         // desktop file (X11).
         gtk::Window::set_default_icon_name("io.github.dowdle.Entanglement");
-        ui::start(app, server.clone(), menu_key.clone())
+        ui::start(app, server.clone(), menu_key.clone(), h264.clone(), scale.clone())
     });
     app.run_with_args(&args[..1])
 }

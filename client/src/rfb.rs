@@ -24,6 +24,8 @@ const ENC_ENT_OPUS: i32 = -0x456e_7403;
 /// "Ent" 4: the client tells its keyboard layout, once told it may.
 const ENC_ENT_LAYOUT: i32 = -0x456e_7404;
 const MSG_ENT: u8 = 230;
+/// "Ent" 5: the client tells the session's scale (percent), once told it may.
+const ENC_ENT_SCALE: i32 = -0x456e_7405;
 /// "Ent" 2: this client shares folders.
 const ENC_ENT_FILES: i32 = -0x456e_7402;
 const ENC_EXT_CLIPBOARD: i32 = 0xc0a1_e5ce_u32 as i32;
@@ -156,7 +158,7 @@ pub fn setup(width: usize, height: usize) -> Vec<u8> {
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&[16, 8, 0, 0, 0, 0]);
-    let mut encodings = vec![ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_OPUS, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES, ENC_ENT_LAYOUT];
+    let mut encodings = vec![ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_OPUS, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES, ENC_ENT_LAYOUT, ENC_ENT_SCALE];
     // Moving pictures as H.264, if this computer decodes it.
     if crate::h264::decoder().is_some() {
         encodings.insert(0, ENC_OPEN_H264);
@@ -273,6 +275,11 @@ pub fn layout(name: &str) -> Vec<u8> {
     ent_message(5, 0, name.as_bytes())
 }
 
+/// The session's scale, in percent (150: 1.5).
+pub fn scale(percent: u16) -> Vec<u8> {
+    ent_message(6, 0, &percent.to_be_bytes())
+}
+
 /// QEMU audio: turns the sound on or off.
 pub fn sound_on(on: bool) -> Vec<u8> {
     vec![255, 1, 0, if on { 0 } else { 1 }]
@@ -297,6 +304,8 @@ pub enum ServerMessage {
     OpusOffered,
     /// The server makes the session's keyboard layout the client's.
     LayoutOffered,
+    /// The server sets the session's scale as the client says.
+    ScaleOffered,
     /// SFTP data for shared folder `id`.
     FileData(u8, Vec<u8>),
     /// Shared folder `id` is mounted (at `text`) or has ended (`text`:
@@ -425,6 +434,7 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, dec: &mut Decode
                 2 => Ok(ServerMessage::FilesOffered),
                 6 => Ok(ServerMessage::OpusOffered),
                 7 => Ok(ServerMessage::LayoutOffered),
+                8 => Ok(ServerMessage::ScaleOffered),
                 5 => {
                     let len = read_u32(r)? as usize;
                     if len > 1 << 16 {

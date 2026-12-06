@@ -44,6 +44,8 @@ pub enum Event {
     Bell,
     /// The server takes this computer's keyboard layout for the session.
     LayoutOffered,
+    /// The server sets the session's scale (text and window size).
+    ScaleOffered,
     /// The connection ended, with the reason when it is an error.
     Closed(Option<String>),
 }
@@ -473,6 +475,11 @@ impl Connection {
         let _ = self.out.send(rfb::layout(code));
     }
 
+    /// The session's scale becomes this (percent).
+    pub fn set_scale(&self, percent: u16) {
+        let _ = self.out.send(rfb::scale(percent));
+    }
+
     /// Plays the session's sound or not.
     pub fn set_sound(&self, on: bool) {
         self.sound.wanted.store(on, Ordering::Relaxed);
@@ -719,6 +726,9 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
             ServerMessage::OpusOffered => sound.opus.store(true, Ordering::Relaxed),
             ServerMessage::LayoutOffered => {
                 let _ = tx.send_blocking(Event::LayoutOffered);
+            }
+            ServerMessage::ScaleOffered => {
+                let _ = tx.send_blocking(Event::ScaleOffered);
             }
             ServerMessage::FilesOffered => {
                 files.offered.store(true, Ordering::Relaxed);

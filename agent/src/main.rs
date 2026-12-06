@@ -142,6 +142,7 @@ fn run() -> Result<()> {
             let _ = std::fs::remove_file(&socket);
             std::process::exit(0);
         })?;
+        let resizer = gnome::Resizer::new(resizer, (o.width, o.height), session.input.scale.clone());
         (Arc::new(session.input), Some(Arc::new(resizer)))
     } else {
         bail!("this desktop ({current}) is not supported: GNOME and KDE Plasma are");

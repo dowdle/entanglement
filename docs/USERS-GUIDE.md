@@ -298,6 +298,7 @@ Start **Entanglement** from your applications. The login window opens:
 | **Desktop** | for a **new** session: GNOME, KDE Plasma, or the server's default. A running session keeps its desktop. |
 | **Screen** | **Window** (a large window) or **Full screen**, sized to the screen the window is on |
 | **Menu key** | the key that opens the client's menu (F8 unless you change it) |
+| **Session scale** | the size of text and windows in the session: **As on this computer** (the scale of the screen the window is on) or 100 % to 300 % |
 
 Click **Connect**. The client remembers these choices for next time.
 
@@ -340,7 +341,12 @@ A few seconds later your desktop appears. The first connection starts it
   full screen, rest the pointer at the top edge of the screen: the title
   bar comes back with the menu and a button to leave full screen.
 - **High-resolution screens** get a desktop with the screen's full
-  sharpness.
+  sharpness, and with the same scale as your own desktop (a laptop set
+  to 150 % or 167 % in its display settings shows the session's text and
+  windows at that size too). **Session scale** in the login window
+  chooses another. GNOME and Plasma round the scale to steps of their
+  own (Plasma to eighths: 167 % becomes 162.5 %). The web page and other
+  VNC viewers show the session at 100 %.
 
 ### 6.3 The menu
 
@@ -423,7 +429,13 @@ entanglement alice@desktops.example.org
 ```
 
 connects at once, skipping the login window. `--menu-key F9` chooses
-another menu key.
+another menu key. `--h264` chooses how moving pictures are decoded:
+`auto` (the default: hardware if there is any, else software),
+`software`, `off` (still pictures only) or a GStreamer decoder's name
+such as `vah264dec`. If the client crashes or the picture breaks up
+while things move, try `--h264 software`, then `--h264 off`. `--scale`
+sets the session scale (`auto`, or `100` to `300`). These choices are
+remembered for the next start.
 
 ### 6.9 Other VNC viewers
 
@@ -625,6 +637,7 @@ people connect with.
 | No sound in the client | The client plays sound with `pw-cat` (package `pipewire-utils` on Fedora, `pipewire-bin` on Debian). Check **Play Sound** in the menu. |
 | Typed characters come out wrong | With the client, the layout follows yours (GTK 4.18 or newer). With other viewers, set the session's keyboard layout to match your keyboard. |
 | "The server is full" | The server runs `max_sessions` sessions already; see `sudo entanglement-admin`. |
+| Text in the session is tiny or huge | Check **Session scale** in the login window (or `--scale`). A session last used from the web page or another VNC viewer is at 100 % until the client sets its scale again. |
 | A session is stuck | `sudo entanglement-admin end USER`, then connect again. |
 
 ## 10. How it works: a semi-technical overview

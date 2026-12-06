@@ -22,11 +22,20 @@ enum Request {
 }
 
 /// A handle on the running capture.
-pub struct Resizer(Mutex<pw::channel::Sender<Request>>);
+pub struct Resizer {
+    tx: Mutex<pw::channel::Sender<Request>>,
+    crop: Arc<Mutex<Option<(usize, usize)>>>,
+}
 
 impl Resizer {
     fn send(&self, r: Request) -> Result<()> {
-        self.0.lock().unwrap().send(r).map_err(|_| anyhow::anyhow!("the screen capture has stopped"))
+        self.tx.lock().unwrap().send(r).map_err(|_| anyhow::anyhow!("the screen capture has stopped"))
+    }
+
+    /// Frames larger than `size` are cut to it (the right and bottom
+    /// edges): a stream a few pixels larger than the screen wanted.
+    pub fn crop(&self, size: Option<(u32, u32)>) {
+        *self.crop.lock().unwrap() = size.map(|(w, h)| (w as usize, h as usize));
     }
 
     /// Reads node `node` from now on.
@@ -49,21 +58,25 @@ impl crate::rfb::Resize for Resizer {
 pub fn spawn(node: u32, width: u32, height: u32, exact: bool, frames: Arc<Frames>) -> Resizer {
     let (tx, rx) = pw::channel::channel();
     let retry = tx.clone();
+    let crop: Arc<Mutex<Option<(usize, usize)>>> = Default::default();
+    let c = crop.clone();
     std::thread::Builder::new()
         .name("capture".into())
         .spawn(move || {
-            if let Err(e) = run(node, width, height, exact, frames, rx, retry) {
+            let st = State { format: Default::default(), frames, crop: c };
+            if let Err(e) = run(node, width, height, exact, st, rx, retry) {
                 eprintln!("screen capture failed: {e}");
             }
             std::process::exit(1);
         })
         .unwrap();
-    Resizer(Mutex::new(tx))
+    Resizer { tx: Mutex::new(tx), crop }
 }
 
 struct State {
     format: VideoInfoRaw,
     frames: Arc<Frames>,
+    crop: Arc<Mutex<Option<(usize, usize)>>>,
 }
 
 fn run(
@@ -71,7 +84,7 @@ fn run(
     width: u32,
     height: u32,
     exact: bool,
-    frames: Arc<Frames>,
+    st: State,
     requests: pw::channel::Receiver<Request>,
     retry: pw::channel::Sender<Request>,
 ) -> Result<()> {
@@ -94,7 +107,7 @@ fn run(
     let switching: std::rc::Rc<std::cell::Cell<Option<(u32, u32)>>> = Default::default();
     let sw = switching.clone();
     let _listener = stream
-        .add_local_listener_with_user_data(State { format: Default::default(), frames })
+        .add_local_listener_with_user_data(st)
         .state_changed(move |_, _, old, new| {
             eprintln!("capture: {old:?} → {new:?}");
             use pw::stream::StreamState::*;
@@ -130,6 +143,9 @@ fn run(
                 && c.id() != 0
             {
                 let p = c.position();
+                if crate::trace() {
+                    eprintln!("capture: pointer at {},{}", p.x, p.y);
+                }
                 let shape = c.bitmap().and_then(|b| cursor_shape(b, c.hotspot()));
                 st.frames.move_pointer(p.x, p.y, shape);
             }
@@ -149,6 +165,10 @@ fn run(
             if offset + stride * (h - 1) + w * 4 > bytes.len() {
                 return;
             }
+            let (w, h) = match *st.crop.lock().unwrap() {
+                Some((cw, ch)) => (w.min(cw), h.min(ch)),
+                None => (w, h),
+            };
             let mut pixels = Vec::with_capacity(w * h);
             for y in 0..h {
                 let row = &bytes[offset + y * stride..offset + y * stride + w * 4];

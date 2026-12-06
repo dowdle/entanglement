@@ -25,6 +25,10 @@ pub struct Settings {
     pub read_only: bool,
     /// Copy and paste between the session and this computer.
     pub clipboard: bool,
+    /// The H.264 decoder: "auto", "software", "off" or a GStreamer element.
+    pub h264: String,
+    /// The session's scale: "auto" (this computer's) or a percentage.
+    pub scale: String,
 }
 
 impl Default for Settings {
@@ -41,6 +45,8 @@ impl Default for Settings {
             shared_folder: String::new(),
             read_only: false,
             clipboard: true,
+            h264: "auto".into(),
+            scale: "auto".into(),
         }
     }
 }
@@ -73,6 +79,8 @@ impl Settings {
                 "shared_folder" => s.shared_folder = v,
                 "read_only" => s.read_only = v == "true",
                 "clipboard" => s.clipboard = v != "false",
+                "h264" if crate::h264::valid_choice(&v) => s.h264 = v,
+                "scale" => s.scale = crate::ui::scale_setting(&v).unwrap_or_else(|| "auto".into()),
                 _ => {}
             }
         }
@@ -87,7 +95,7 @@ impl Settings {
         let _ = std::fs::write(
             f,
             format!(
-                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\nsound = {}\nmicrophone = {}\nshared_folder = {}\nread_only = {}\nclipboard = {}\n",
+                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\nsound = {}\nmicrophone = {}\nshared_folder = {}\nread_only = {}\nclipboard = {}\nh264 = {}\nscale = {}\n",
                 self.server,
                 self.user,
                 self.desktop,
@@ -98,7 +106,9 @@ impl Settings {
                 self.microphone,
                 self.shared_folder.replace('\n', ""),
                 self.read_only,
-                self.clipboard
+                self.clipboard,
+                self.h264,
+                self.scale
             ),
         );
     }

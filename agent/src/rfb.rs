@@ -98,6 +98,15 @@ const ENT_MIC_OPUS: u8 = 4;
 const ENC_ENT_LAYOUT: i32 = -0x456e_7404;
 const ENT_LAYOUT_OFFER: u8 = 7;
 const ENT_LAYOUT: u8 = 5;
+/// "Ent" 5: the viewer can set the session's scale (text and window size).
+/// It is told it may ([ENT_SCALE_OFFER, 0, 0]), then sends [ENT_SCALE, 0,
+/// 0, len 2, percent (u16)] at the start and when it changes. A viewer
+/// that resizes the screen without having sent one gets 100 %.
+const ENC_ENT_SCALE: i32 = -0x456e_7405;
+const ENT_SCALE_OFFER: u8 = 8;
+const ENT_SCALE: u8 = 6;
+/// The scales taken (1 to 4).
+const SCALE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=4.0;
 /// Opus: 20 ms packets; sound at 128 kbit/s.
 const OPUS_FRAMES: usize = 960;
 const OPUS_BITRATE: i32 = 128_000;
@@ -215,6 +224,12 @@ pub struct Server {
 /// the size the desktop will have.
 pub trait Resize: Send + Sync {
     fn resize(&self, width: u32, height: u32) -> Result<(u32, u32)>;
+
+    /// Sets the desktop's scale (1.5: text and windows half as big again;
+    /// the screen keeps its size in pixels). Asks only, like `resize`.
+    fn set_scale(&self, _scale: f64) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// How many viewers are connected and since when, kept in a small file
@@ -461,6 +476,8 @@ fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerConte
     let mut kind = [0u8];
     // The microphone as Opus (made when it first comes).
     let mut mic_opus: Option<opus::Decoder> = None;
+    // The scale this viewer asked for (None: it never did).
+    let mut viewer_scale: Option<f64> = None;
     let mut mic_pcm = vec![0i16; 5760];
     loop {
         if conn.read(&mut kind)? == 0 {
@@ -586,6 +603,16 @@ fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerConte
                         let (layout, name) = (ctx.layout.clone(), String::from_utf8_lossy(&data).into_owned());
                         std::thread::spawn(move || layout.follow(&name));
                     }
+                    ENT_SCALE if data.len() == 2 => {
+                        let s = (u16::from_be_bytes([data[0], data[1]]) as f64 / 100.0).clamp(*SCALE_RANGE.start(), *SCALE_RANGE.end());
+                        eprintln!("viewer asks for scale {s}");
+                        viewer_scale = Some(s);
+                        if let Some(r) = resize
+                            && let Err(e) = r.set_scale(s)
+                        {
+                            eprintln!("cannot set the scale to {s}: {e:#}");
+                        }
+                    }
                     op => bail!("unknown Entanglement message {op} from the viewer"),
                 }
             }
@@ -598,6 +625,15 @@ fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerConte
                 let mut screens = vec![0u8; b[5] as usize * 16];
                 conn.read_exact(&mut screens)?;
                 let valid = b[5] == 1 && w >= MIN_SIZE.0 && h >= MIN_SIZE.1 && w <= MAX_SIDE && h <= MAX_SIDE;
+                // A viewer that does not set the scale sees the desktop
+                // at 100 %, as before scales existed.
+                if valid
+                    && viewer_scale.is_none()
+                    && let Some(r) = resize
+                    && let Err(e) = r.set_scale(1.0)
+                {
+                    eprintln!("cannot set the scale to 1: {e:#}");
+                }
                 let result = match resize {
                     None => Err(1),
                     Some(_) if !valid => Err(3),
@@ -676,6 +712,7 @@ fn send_extras(
     let mut files_offered = false;
     let mut opus_offered = false;
     let mut layout_offered = false;
+    let mut scale_offered = false;
     let mut opus_out: Option<OpusOut> = None;
     let mut clip_serial = 0;
     let mut msg = Vec::new();
@@ -698,6 +735,12 @@ fn send_extras(
             layout_offered = true;
             if shared.lock().unwrap().encodings.contains(&ENC_ENT_LAYOUT) {
                 msg.extend_from_slice(&[MSG_ENT, ENT_LAYOUT_OFFER, 0, 0]);
+            }
+        }
+        if known && !scale_offered {
+            scale_offered = true;
+            if shared.lock().unwrap().encodings.contains(&ENC_ENT_SCALE) {
+                msg.extend_from_slice(&[MSG_ENT, ENT_SCALE_OFFER, 0, 0]);
             }
         }
         if known && !files_offered {

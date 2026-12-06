@@ -203,6 +203,34 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   screen and was not made smaller with a scaled-down picture. Tested in
   the VM at scale 1 only (32×32 → 32×32); HiDPI not tried on real
   hardware.
+- Found on a 2× laptop (2026-12-06): gdk4 0.9's `from_callback` binding
+  hands GTK the texture without a reference of its own (GTK takes it,
+  transfer full), so it was freed twice when the pointer's picture
+  changed: the client crashed. It now gives GTK an extra reference.
+  `--h264 auto|software|off|ELEMENT` (client.conf `h264`) picks or turns
+  off the H.264 decoder.
+- Fractional screens and the session's scale (2026-12-06): the client
+  measured screens with GTK's whole-number scale (a 167 % laptop counted
+  as 2×, so it asked for more pixels than the screen has); it now uses
+  the surface's and monitor's own scale. Viewers that list "Ent" 5
+  (-0x456e7405) are told they may (message 230, op 8) and send the
+  session's scale in percent (op 6, u16). The client sends its screen's
+  scale (`--scale auto`, the default) or a chosen one, again when the
+  window moves to a screen of another scale. Plasma: kscreen-doctor
+  sets the output's scale, snapped to eighths (KWin's scales go in
+  1/120, the region stream's in wl_fixed 1/256; only eighths are both),
+  the region streamed is the logical size rounded up and the capture
+  crops it to the size asked; fake input takes logical positions, so
+  pointer positions are divided by the scale. GNOME: DisplayConfig
+  `ApplyMonitorsConfig` (temporary) with the supported scale nearest;
+  Mutter lists only scales that leave whole logical pixels, so the
+  virtual monitor is made up to a few pixels larger (multiples of the
+  scale's numerator: 2296×1352 at 5/3 → 2300×1355) and cropped; Mutter
+  too takes pointer positions on the stream as logical. A viewer that
+  resizes without having sent a scale gets 100 %. Tested in the VM:
+  150 %, 167 % and back to 100 % on both desktops (sizes exact, pointer
+  within a pixel), and the client inside a 162.5 % Plasma session showing
+  GNOME at 5/3.
 
 ## 5. Sound
 - In the VNC connection rather than a second SSH forward (it comes back
