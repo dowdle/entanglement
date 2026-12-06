@@ -41,7 +41,8 @@ impl FolderServer {
     /// Serves `folder`; what sftp-server says goes to `send` in pieces (it
     /// returns false once the connection is gone), then an empty piece when
     /// sftp-server ends.
-    pub fn start(folder: &Path, send: impl Fn(&[u8]) -> bool + Send + 'static) -> Result<FolderServer> {
+    /// `read_only`: the session may only read it.
+    pub fn start(folder: &Path, read_only: bool, send: impl Fn(&[u8]) -> bool + Send + 'static) -> Result<FolderServer> {
         let folder = folder.canonicalize().with_context(|| format!("cannot open {}", folder.display()))?;
         if !folder.is_dir() {
             bail!("{} is not a folder", folder.display());
@@ -72,9 +73,14 @@ impl FolderServer {
             c.args(["--ro-bind-try", f, f]);
         }
         c.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
-        c.arg("--bind").arg(&folder).arg(INSIDE);
+        // Read-only twice over: sftp-server refuses changes (-R), and the
+        // folder is mounted read-only in the sandbox.
+        c.arg(if read_only { "--ro-bind" } else { "--bind" }).arg(&folder).arg(INSIDE);
         c.args(["--chdir", INSIDE]);
         c.arg(sftp).args(["-d", INSIDE, "-l", "ERROR", "-e"]);
+        if read_only {
+            c.arg("-R");
+        }
         let mut child = c
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

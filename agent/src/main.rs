@@ -13,6 +13,7 @@ mod h264;
 mod input;
 mod kde;
 mod keymap;
+mod layout;
 mod pixel;
 mod rfb;
 mod zrle;
@@ -151,6 +152,7 @@ fn run() -> Result<()> {
         resize,
         sound,
         clipboard: clip,
+        layout: Arc::new(layout::Follower::new(is("KDE"), &o.socket)),
     });
     rfb::serve(listener, server)
 }

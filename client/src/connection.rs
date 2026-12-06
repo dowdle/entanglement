@@ -42,6 +42,8 @@ pub enum Event {
     /// shared (or no longer is), and why.
     Folder(Result<String, String>),
     Bell,
+    /// The server takes this computer's keyboard layout for the session.
+    LayoutOffered,
     /// The connection ended, with the reason when it is an error.
     Closed(Option<String>),
 }
@@ -225,6 +227,8 @@ struct FileState {
     offered: AtomicBool,
     /// The folder the user shares.
     folder: Mutex<Option<PathBuf>>,
+    /// The session may only read it.
+    read_only: AtomicBool,
     /// The share in progress: its id and the server of the folder.
     serving: Mutex<Option<(u8, crate::files::FolderServer)>>,
     next_id: std::sync::atomic::AtomicU8,
@@ -244,7 +248,7 @@ impl FileState {
         let Some(folder) = self.folder.lock().unwrap().clone() else { return };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let sender = out.clone();
-        let started = crate::files::FolderServer::start(&folder, move |data| {
+        let started = crate::files::FolderServer::start(&folder, self.read_only.load(Ordering::Relaxed), move |data| {
             if data.is_empty() {
                 let _ = sender.send(rfb::unshare(id));
                 return false;
@@ -310,6 +314,8 @@ struct SoundState {
     /// The session asks for it (an application records).
     mic_asked: AtomicBool,
     recorder: Mutex<crate::audio::Recorder>,
+    /// The server takes the microphone as Opus.
+    opus: AtomicBool,
     /// How the recording shows in the desktop's sound settings.
     mic_name: String,
 }
@@ -321,7 +327,31 @@ impl SoundState {
         let mut r = self.recorder.lock().unwrap();
         if on && !r.recording() {
             let out = out.clone();
-            r.start(&self.mic_name, move |piece| out.send(rfb::mic_data(piece)).is_ok());
+            // As Opus (32 kbit/s) where the server takes it: 20 ms pieces
+            // are one packet each.
+            let mut enc = self
+                .opus
+                .load(Ordering::Relaxed)
+                .then(|| {
+                    let mut e = opus::Encoder::new(crate::audio::RATE, opus::Channels::Mono, opus::Application::Voip).ok()?;
+                    e.set_bitrate(opus::Bitrate::Bits(32_000)).ok()?;
+                    Some(e)
+                })
+                .flatten();
+            let mut packet = vec![0u8; 4000];
+            r.start(&self.mic_name, move |piece| {
+                let msg = match &mut enc {
+                    Some(e) => {
+                        let pcm: Vec<i16> = piece.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+                        match e.encode(&pcm, &mut packet) {
+                            Ok(n) => rfb::mic_opus(&packet[..n]),
+                            Err(_) => rfb::mic_data(piece),
+                        }
+                    }
+                    None => rfb::mic_data(piece),
+                };
+                out.send(msg).is_ok()
+            });
         } else if !on {
             r.stop();
         }
@@ -332,13 +362,15 @@ impl Connection {
     /// Runs `entanglement-connect ARGS` on the server and speaks VNC to it.
     /// `sound`: play the session's sound; `mic`: let it use the
     /// microphone.
-    /// `folder`: share it with the session.
+    /// `folder`: share it with the session (`read_only`: for reading).
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         target: Target,
         args: &[String],
         sound: bool,
         mic: bool,
         folder: Option<PathBuf>,
+        read_only: bool,
         tx: async_channel::Sender<Event>,
     ) -> Result<Connection> {
         let askpass = AskpassServer::start(tx.clone())?;
@@ -384,7 +416,7 @@ impl Connection {
             ..Default::default()
         });
         let clip = Arc::new(ClipState::default());
-        let files = Arc::new(FileState { folder: Mutex::new(folder), ..Default::default() });
+        let files = Arc::new(FileState { folder: Mutex::new(folder), read_only: AtomicBool::new(read_only), ..Default::default() });
         {
             let (fb, pending, closing, out, child, resizable, sound, clip, files) = (
                 fb.clone(),
@@ -436,6 +468,11 @@ impl Connection {
         let _ = self.out.send(rfb::pointer_event(mask, x, y));
     }
 
+    /// The session's keyboard layout becomes this (XKB code).
+    pub fn set_layout(&self, code: &str) {
+        let _ = self.out.send(rfb::layout(code));
+    }
+
     /// Plays the session's sound or not.
     pub fn set_sound(&self, on: bool) {
         self.sound.wanted.store(on, Ordering::Relaxed);
@@ -463,6 +500,14 @@ impl Connection {
     pub fn set_folder(&self, folder: Option<PathBuf>, tx: &async_channel::Sender<Event>) {
         *self.files.folder.lock().unwrap() = folder;
         self.files.update(&self.out, tx);
+    }
+
+    /// The session may only read the shared folder (or also change it):
+    /// a folder being shared is shared again.
+    pub fn set_read_only(&self, on: bool, tx: &async_channel::Sender<Event>) {
+        if self.files.read_only.swap(on, Ordering::Relaxed) != on && self.files.folder.lock().unwrap().is_some() {
+            self.files.update(&self.out, tx);
+        }
     }
 
     /// The server can mount shared folders.
@@ -579,6 +624,9 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
     *ready = true;
     let _ = tx.send_blocking(Event::Ready { name: init.name });
     let mut decoders = Decoders::default();
+    // The session's sound as Opus (made when it first comes).
+    let mut opus_dec: Option<opus::Decoder> = None;
+    let mut opus_pcm = vec![0i16; 5760 * 2];
     loop {
         match rfb::read_message(&mut r, fb, &mut decoders)? {
             ServerMessage::Update { resized, size_reply, cursor, sound: offered } => {
@@ -621,6 +669,16 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
                 // played.
                 rfb::Sound::Data(d) if sound.wanted.load(Ordering::Relaxed) => player.play(d),
                 rfb::Sound::Data(_) => {}
+                rfb::Sound::Opus(p) if sound.wanted.load(Ordering::Relaxed) => {
+                    if opus_dec.is_none() {
+                        opus_dec = Some(opus::Decoder::new(crate::audio::RATE, opus::Channels::Stereo)?);
+                    }
+                    match opus_dec.as_mut().unwrap().decode(&p, &mut opus_pcm, false) {
+                        Ok(n) => player.play(opus_pcm[..n * 2].iter().flat_map(|s| s.to_le_bytes()).collect()),
+                        Err(e) => eprintln!("sound: a bad Opus packet: {e}"),
+                    }
+                }
+                rfb::Sound::Opus(_) => {}
                 rfb::Sound::End => player.end(),
             },
             ServerMessage::Microphone(on) => {
@@ -657,6 +715,10 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
                     },
                     _ => {}
                 }
+            }
+            ServerMessage::OpusOffered => sound.opus.store(true, Ordering::Relaxed),
+            ServerMessage::LayoutOffered => {
+                let _ = tx.send_blocking(Event::LayoutOffered);
             }
             ServerMessage::FilesOffered => {
                 files.offered.store(true, Ordering::Relaxed);

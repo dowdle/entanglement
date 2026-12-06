@@ -58,6 +58,7 @@ impl VncInput {
     }
 
     pub fn key(&mut self, input: &dyn Input, keysym: u32, down: bool) {
+        let keysym = classic_keysym(keysym);
         if down {
             if !self.keys.contains(&keysym) {
                 self.keys.push(keysym);
@@ -130,5 +131,31 @@ mod tests {
                 "button 0x111 false",
             ]
         );
+    }
+}
+
+/// A Unicode key symbol (0x1000000 + code point) as the classic one for
+/// the same character when there is one (EuroSign 0x20ac for €): layouts
+/// name their keys' symbols the classic way, and GNOME and the key table
+/// look them up as they are.
+pub fn classic_keysym(keysym: u32) -> u32 {
+    if keysym & 0xff00_0000 != 0x0100_0000 {
+        return keysym;
+    }
+    let classic = xkbcommon::xkb::utf32_to_keysym(keysym & 0x00ff_ffff).raw();
+    if classic == 0 { keysym } else { classic }
+}
+
+#[cfg(test)]
+mod keysym_tests {
+    use super::classic_keysym;
+
+    #[test]
+    fn unicode_keysyms() {
+        assert_eq!(classic_keysym(0x0100_20ac), 0x20ac); // €
+        assert_eq!(classic_keysym(0x0100_00fc), 0xfc); // ü
+        assert_eq!(classic_keysym(0x0100_0151), 0x1f5); // ő (odoubleacute)
+        assert_eq!(classic_keysym(0x0100_2603), 0x0100_2603); // ☃: none
+        assert_eq!(classic_keysym(0x61), 0x61);
     }
 }

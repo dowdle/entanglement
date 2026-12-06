@@ -3,7 +3,8 @@
 //! When a login is ready, the page gets a ticket for it. With the ticket,
 //! /sound opens a second VNC connection to the session through the login's
 //! own ssh connection (no second password) that asks only for sound (QEMU's
-//! audio extension) and the microphone (Entanglement's), and passes them
+//! audio extension) and the microphone (Entanglement's), as Opus when the
+//! page decodes it (the agent encodes and decodes it), and passes them
 //! on:
 //!
 //! - to the page: `{"type":"mic","wanted":bool}` when an application in the
@@ -34,11 +35,17 @@ const ENC_ZRLE: i32 = 16;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_QEMU_AUDIO: i32 = -259;
 const ENC_ENT_MICROPHONE: i32 = -0x456e_7401;
+const ENC_ENT_OPUS: i32 = -0x456e_7403;
 const MSG_ENT: u8 = 230;
+/// Entanglement messages: Opus sound packets from the agent, the
+/// agent's word that it takes Opus, the microphone as PCM or Opus.
+const ENT_OPUS_SOUND: u8 = 5;
+const ENT_OPUS_OFFER: u8 = 6;
+const ENT_MIC_DATA: u8 = 0;
+const ENT_MIC_OPUS: u8 = 4;
 
-/// 48 kHz; Opus packets of 20 ms.
+/// 48 kHz.
 const RATE: u32 = 48000;
-const PACKET_FRAMES: usize = 960;
 
 /// What /sound needs from a login, while it lasts.
 pub struct Ticket {
@@ -83,12 +90,12 @@ where
     let mut child = c.spawn().context("cannot run ssh")?;
     let mut to_agent = child.stdin.take().unwrap();
     let mut from_agent = child.stdout.take().unwrap();
-    handshake(&mut from_agent, &mut to_agent).await?;
+    handshake(&mut from_agent, &mut to_agent, opus).await?;
 
     let (mut sink, mut source) = ws.split();
     let (tx, mut rx) = mpsc::channel::<Message>(64);
 
-    let reading = to_page(&mut from_agent, &tx, opus);
+    let reading = to_page(&mut from_agent, &tx);
     let sending = async {
         while let Some(m) = rx.recv().await {
             sink.send(m).await?;
@@ -97,22 +104,13 @@ where
     };
     // The page → the session.
     let writing = async {
-        let mut dec = if opus { Some(opus::Decoder::new(RATE, opus::Channels::Mono)?) } else { None };
-        let mut pcm = vec![0i16; 5760];
         while let Some(m) = source.next().await {
             match m? {
-                Message::Binary(d) => {
-                    let data: Vec<u8> = match &mut dec {
-                        Some(dec) => {
-                            let n = dec.decode(&d, &mut pcm, false)?;
-                            pcm[..n].iter().flat_map(|s| s.to_le_bytes()).collect()
-                        }
-                        None => d.to_vec(),
-                    };
+                Message::Binary(data) => {
                     if data.is_empty() || data.len() > 1 << 16 {
                         continue;
                     }
-                    let mut msg = vec![MSG_ENT, 0, 0, 0];
+                    let mut msg = vec![MSG_ENT, if opus { ENT_MIC_OPUS } else { ENT_MIC_DATA }, 0, 0];
                     msg.extend_from_slice(&(data.len() as u32).to_be_bytes());
                     msg.extend_from_slice(&data);
                     to_agent.write_all(&msg).await?;
@@ -140,50 +138,20 @@ where
 }
 
 /// The session's sound (and its wish for the microphone) → the page.
-async fn to_page<R: AsyncRead + Unpin>(from_agent: &mut R, tx: &mpsc::Sender<Message>, opus: bool) -> Result<()> {
-    let mut enc = if opus {
-        let mut e = opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio)?;
-        e.set_bitrate(opus::Bitrate::Bits(128_000))?;
-        Some(e)
-    } else {
-        None
-    };
-    // Samples waiting for a whole Opus packet.
-    let mut pending: Vec<i16> = Vec::new();
-    let mut packet = vec![0u8; 4000];
+async fn to_page<R: AsyncRead + Unpin>(from_agent: &mut R, tx: &mpsc::Sender<Message>) -> Result<()> {
     loop {
         match read_message(from_agent).await? {
-            FromAgent::Sound(data) => match &mut enc {
-                Some(e) => {
-                    pending.extend(data.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)));
-                    while pending.len() >= PACKET_FRAMES * 2 {
-                        let n = e.encode(&pending[..PACKET_FRAMES * 2], &mut packet)?;
-                        pending.drain(..PACKET_FRAMES * 2);
-                        tx.send(Message::binary(packet[..n].to_vec())).await?;
-                    }
-                }
-                None => tx.send(Message::binary(data)).await?,
-            },
-            FromAgent::SoundEnd => {
-                // The rest, padded with silence.
-                if let Some(e) = &mut enc
-                    && !pending.is_empty()
-                {
-                    pending.resize(PACKET_FRAMES * 2, 0);
-                    let n = e.encode(&pending, &mut packet)?;
-                    pending.clear();
-                    tx.send(Message::binary(packet[..n].to_vec())).await?;
-                }
-            }
+            // PCM or an Opus packet, whichever was asked for.
+            FromAgent::Sound(data) => tx.send(Message::binary(data)).await?,
             FromAgent::Mic(on) => tx.send(Message::text(json!({"type": "mic", "wanted": on}).to_string())).await?,
             FromAgent::Other => {}
         }
     }
 }
 
-/// The VNC handshake, then: sound in 16-bit 48 kHz stereo, on; one update
-/// (it carries the offers of sound and microphone).
-async fn handshake<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(r: &mut R, w: &mut W) -> Result<()> {
+/// The VNC handshake, then: sound in 16-bit 48 kHz stereo (or Opus), on;
+/// one update (it carries the offers of sound and microphone).
+async fn handshake<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(r: &mut R, w: &mut W, opus: bool) -> Result<()> {
     let mut version = [0u8; 12];
     r.read_exact(&mut version).await.context("the session did not answer")?;
     if &version != b"RFB 003.008\n" {
@@ -208,7 +176,10 @@ async fn handshake<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(r: &mut R, w: &m
     let mut name = vec![0u8; name_len.min(1 << 16)];
     r.read_exact(&mut name).await?;
 
-    let encodings = [ENC_ZRLE, ENC_DESKTOP_SIZE, ENC_QEMU_AUDIO, ENC_ENT_MICROPHONE];
+    let mut encodings = vec![ENC_ZRLE, ENC_DESKTOP_SIZE, ENC_QEMU_AUDIO, ENC_ENT_MICROPHONE];
+    if opus {
+        encodings.push(ENC_ENT_OPUS);
+    }
     let mut m = vec![2, 0];
     m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
     for e in encodings {
@@ -228,8 +199,8 @@ async fn handshake<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(r: &mut R, w: &m
 }
 
 enum FromAgent {
+    /// PCM, or one Opus packet.
     Sound(Vec<u8>),
-    SoundEnd,
     Mic(bool),
     Other,
 }
@@ -277,7 +248,7 @@ async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<FromAgent> {
                 bail!("unknown QEMU message");
             }
             match r.read_u16().await? {
-                0 => Ok(FromAgent::SoundEnd),
+                0 => Ok(FromAgent::Other),
                 1 => Ok(FromAgent::Other),
                 2 => {
                     let len = r.read_u32().await? as usize;
@@ -297,6 +268,16 @@ async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<FromAgent> {
             match b[0] {
                 0 => Ok(FromAgent::Mic(true)),
                 1 => Ok(FromAgent::Mic(false)),
+                ENT_OPUS_OFFER => Ok(FromAgent::Other),
+                ENT_OPUS_SOUND => {
+                    let len = r.read_u32().await? as usize;
+                    if len > 1 << 16 {
+                        bail!("an Opus packet too large");
+                    }
+                    let mut d = vec![0u8; len];
+                    r.read_exact(&mut d).await?;
+                    Ok(FromAgent::Sound(d))
+                }
                 op => bail!("unknown Entanglement message {op}"),
             }
         }
@@ -321,12 +302,15 @@ mod tests {
         input.extend_from_slice(&[255, 1, 0, 2, 0, 0, 0, 4, 1, 2, 3, 4]);
         input.extend_from_slice(&[255, 1, 0, 0]);
         input.extend_from_slice(&[MSG_ENT, 0, 0, 0]);
+        input.extend_from_slice(&[MSG_ENT, ENT_OPUS_OFFER, 0, 0, MSG_ENT, ENT_OPUS_SOUND, 0, 0, 0, 0, 0, 2, 7, 7]);
         let mut r: &[u8] = &input;
         assert!(matches!(read_message(&mut r).await.unwrap(), FromAgent::Other));
         assert!(matches!(read_message(&mut r).await.unwrap(), FromAgent::Other));
         assert!(matches!(read_message(&mut r).await.unwrap(), FromAgent::Sound(d) if d == [1, 2, 3, 4]));
-        assert!(matches!(read_message(&mut r).await.unwrap(), FromAgent::SoundEnd));
+        assert!(matches!(read_message(&mut r).await.unwrap(), FromAgent::Other));
         assert!(matches!(read_message(&mut r).await.unwrap(), FromAgent::Mic(true)));
+        assert!(matches!(read_message(&mut r).await.unwrap(), FromAgent::Other));
+        assert!(matches!(read_message(&mut r).await.unwrap(), FromAgent::Sound(d) if d == [7, 7]));
         assert!(r.is_empty());
     }
 }

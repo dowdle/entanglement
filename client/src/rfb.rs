@@ -19,6 +19,10 @@ const ENC_CURSOR_ALPHA: i32 = -314;
 const ENC_QEMU_AUDIO: i32 = -259;
 /// Entanglement's own: the client has a microphone.
 const ENC_ENT_MICROPHONE: i32 = -0x456e_7401;
+/// "Ent" 3: sound and the microphone as Opus.
+const ENC_ENT_OPUS: i32 = -0x456e_7403;
+/// "Ent" 4: the client tells its keyboard layout, once told it may.
+const ENC_ENT_LAYOUT: i32 = -0x456e_7404;
 const MSG_ENT: u8 = 230;
 /// "Ent" 2: this client shares folders.
 const ENC_ENT_FILES: i32 = -0x456e_7402;
@@ -152,7 +156,7 @@ pub fn setup(width: usize, height: usize) -> Vec<u8> {
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&[16, 8, 0, 0, 0, 0]);
-    let mut encodings = vec![ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES];
+    let mut encodings = vec![ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_OPUS, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES, ENC_ENT_LAYOUT];
     // Moving pictures as H.264, if this computer decodes it.
     if crate::h264::decoder().is_some() {
         encodings.insert(0, ENC_OPEN_H264);
@@ -215,7 +219,10 @@ pub struct PointerShape {
 
 pub enum Sound {
     Begin,
+    /// 16-bit stereo.
     Data(Vec<u8>),
+    /// One Opus packet (20 ms, stereo).
+    Opus(Vec<u8>),
     End,
 }
 
@@ -232,6 +239,11 @@ pub fn mic_data(data: &[u8]) -> Vec<u8> {
     m.extend_from_slice(&(data.len() as u32).to_be_bytes());
     m.extend_from_slice(data);
     m
+}
+
+/// Entanglement: the microphone as one Opus packet (48 kHz mono).
+pub fn mic_opus(packet: &[u8]) -> Vec<u8> {
+    ent_message(4, 0, packet)
 }
 
 /// Entanglement: [op, id, 0, length, data].
@@ -256,6 +268,11 @@ pub fn unshare(id: u8) -> Vec<u8> {
     ent_message(3, id, &[])
 }
 
+/// This computer's keyboard layout (XKB: "de", "fr+azerty").
+pub fn layout(name: &str) -> Vec<u8> {
+    ent_message(5, 0, name.as_bytes())
+}
+
 /// QEMU audio: turns the sound on or off.
 pub fn sound_on(on: bool) -> Vec<u8> {
     vec![255, 1, 0, if on { 0 } else { 1 }]
@@ -276,6 +293,10 @@ pub enum ServerMessage {
     Bell,
     /// The server can mount shared folders.
     FilesOffered,
+    /// The server takes the microphone as Opus.
+    OpusOffered,
+    /// The server makes the session's keyboard layout the client's.
+    LayoutOffered,
     /// SFTP data for shared folder `id`.
     FileData(u8, Vec<u8>),
     /// Shared folder `id` is mounted (at `text`) or has ended (`text`:
@@ -402,6 +423,15 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, dec: &mut Decode
                 0 => Ok(ServerMessage::Microphone(true)),
                 1 => Ok(ServerMessage::Microphone(false)),
                 2 => Ok(ServerMessage::FilesOffered),
+                6 => Ok(ServerMessage::OpusOffered),
+                7 => Ok(ServerMessage::LayoutOffered),
+                5 => {
+                    let len = read_u32(r)? as usize;
+                    if len > 1 << 16 {
+                        bail!("the server sent an Opus packet too large");
+                    }
+                    Ok(ServerMessage::Sound(Sound::Opus(read_vec(r, len)?)))
+                }
                 op @ (3 | 4) => {
                     let len = read_u32(r)? as usize;
                     if len > 1 << 20 {
@@ -656,6 +686,17 @@ mod tests {
         }
         // Too many: one area around them all.
         assert_eq!(fb.dirty, [(0, 5, 65, 7)]);
+    }
+
+    #[test]
+    fn opus_messages() {
+        let msg = [230u8, 6, 0, 0, 230, 5, 0, 0, 0, 0, 0, 3, 1, 2, 3];
+        let fb = Mutex::new(Framebuffer::new(4, 4));
+        let mut d = Decoders::default();
+        let r = &mut &msg[..];
+        assert!(matches!(read_message(r, &fb, &mut d).unwrap(), ServerMessage::OpusOffered));
+        assert!(matches!(read_message(r, &fb, &mut d).unwrap(), ServerMessage::Sound(Sound::Opus(p)) if p == [1, 2, 3]));
+        assert_eq!(mic_opus(&[9, 8]), [230, 4, 0, 0, 0, 0, 0, 2, 9, 8]);
     }
 
     #[test]

@@ -53,6 +53,10 @@ struct Viewer {
     /// The picture shown: the next one is built on it, so only the
     /// changed areas are uploaded to the graphics card.
     texture: RefCell<Option<gdk::Texture>>,
+    /// The remote pointer's picture and hot spot, and the size it was
+    /// last shown at (window pixels per session pixel).
+    pointer: RefCell<Option<(gdk::Texture, i32, i32)>>,
+    pointer_scale: Cell<f64>,
 }
 
 pub struct Ui {
@@ -77,10 +81,16 @@ pub struct Ui {
     sound: Cell<bool>,
     /// Let the session use the microphone.
     microphone: Cell<bool>,
-    /// The folder shared with the session.
+    /// The folder shared with the session, and whether only for reading.
     shared_folder: RefCell<Option<std::path::PathBuf>>,
+    read_only: Cell<bool>,
+    /// Copy and paste between the session and this computer.
+    clipboard: Cell<bool>,
     /// The server refused to resize this session for good: stop asking.
     resize_refused: Cell<bool>,
+    /// The server takes the keyboard layout; the one it was sent last.
+    layout_offered: Cell<bool>,
+    layout_sent: RefCell<Option<String>>,
 }
 
 pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<String>) {
@@ -124,7 +134,18 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
         microphone: Cell::new(settings.microphone),
         shared_folder: RefCell::new(Some(settings.shared_folder.clone()).filter(|f| !f.is_empty()).map(Into::into)),
         resize_refused: Cell::new(false),
+        read_only: Cell::new(settings.read_only),
+        clipboard: Cell::new(settings.clipboard),
+        layout_offered: Cell::new(false),
+        layout_sent: RefCell::new(None),
     });
+    // The session's layout follows when this computer's changes.
+    if let Some(kb) = crate::layout::keyboard() {
+        let u = ui.clone();
+        kb.connect_notify_local(Some("active-layout-index"), move |_, _| u.send_layout());
+        let u = ui.clone();
+        kb.connect_notify_local(Some("layout-names"), move |_, _| u.send_layout());
+    }
     // The client's clipboard goes to the session while its window is the
     // active one (copies made in other applications meanwhile are sent
     // when it becomes active again).
@@ -280,6 +301,7 @@ impl Ui {
             self.sound.get(),
             self.microphone.get(),
             self.shared_folder.borrow().clone(),
+            self.read_only.get(),
             tx.clone(),
         ) {
             Ok(c) => *self.conn.borrow_mut() = Some(Rc::new(c)),
@@ -303,9 +325,13 @@ impl Ui {
             sound: self.sound.get(),
             microphone: self.microphone.get(),
             shared_folder: self.shared_folder.borrow().as_ref().map(|f| f.display().to_string()).unwrap_or_default(),
+            read_only: self.read_only.get(),
+            clipboard: self.clipboard.get(),
         }
         .save();
         self.resize_refused.set(false);
+        self.layout_offered.set(false);
+        self.layout_sent.replace(None);
         l.busy(true);
         l.status.set_text("Connecting…");
         let ui = self.clone();
@@ -356,6 +382,9 @@ impl Ui {
                 }
             }
             Event::Clipboard(text) => {
+                if !self.clipboard.get() {
+                    return;
+                }
                 if let Some(v) = &*self.viewer.borrow() {
                     v.window.clipboard().set_text(&text);
                 }
@@ -364,6 +393,10 @@ impl Ui {
                 if let Some(v) = &*self.viewer.borrow() {
                     v.set_cursor(&c);
                 }
+            }
+            Event::LayoutOffered => {
+                self.layout_offered.set(true);
+                self.send_layout();
             }
             Event::Bell => {
                 if let Some(v) = &*self.viewer.borrow() {
@@ -381,6 +414,22 @@ impl Ui {
                 }
                 self.login.window.present();
             }
+        }
+    }
+
+    /// Tells the server this computer's keyboard layout (when it takes it
+    /// and it changed).
+    fn send_layout(&self) {
+        if !self.layout_offered.get() {
+            return;
+        }
+        let Some(code) = crate::layout::current() else { return };
+        if self.layout_sent.borrow().as_deref() == Some(code.as_str()) {
+            return;
+        }
+        if let Some(c) = &*self.conn.borrow() {
+            c.set_layout(&code);
+            self.layout_sent.replace(Some(code));
         }
     }
 
@@ -475,7 +524,7 @@ impl Ui {
         let Some(conn) = self.conn.borrow().clone() else { return };
         let cb = window.clipboard();
         // Set from the session's text.
-        if !window.is_active() || cb.is_local() {
+        if !window.is_active() || cb.is_local() || !self.clipboard.get() {
             return;
         }
         cb.read_text_async(gio::Cancellable::NONE, move |r| {
@@ -521,12 +570,14 @@ impl Ui {
         menu.append(Some("Resize Session with Window"), Some("win.resize-session"));
         menu.append(Some("Play Sound"), Some("win.sound"));
         menu.append(Some("Use Microphone"), Some("win.microphone"));
+        menu.append(Some("Share Clipboard"), Some("win.clipboard"));
         if key_sym != 0 {
             menu.append(Some(&format!("Send {key_name}")), Some("win.send-menu-key"));
         }
         let folders = gio::Menu::new();
         folders.append(Some("Share a Folder…"), Some("win.share-folder"));
         folders.append(Some("Stop Sharing the Folder"), Some("win.unshare-folder"));
+        folders.append(Some("Read-Only"), Some("win.read-only"));
         menu.append_section(None, &folders);
         let end = gio::Menu::new();
         end.append(Some("Disconnect"), Some("win.disconnect"));
@@ -598,7 +649,16 @@ impl Ui {
                 u.send_clipboard();
             }
         });
-        let v = Viewer { window: window.clone(), picture: picture.clone(), popover, toasts, size, texture: RefCell::new(None) };
+        let v = Viewer {
+            window: window.clone(),
+            picture: picture.clone(),
+            popover,
+            toasts,
+            size,
+            texture: RefCell::new(None),
+            pointer: RefCell::new(None),
+            pointer_scale: Cell::new(0.0),
+        };
         v.refresh(&conn);
         *self.viewer.borrow_mut() = Some(v);
         if full {
@@ -671,6 +731,35 @@ impl Ui {
         });
         window.add_action(&a);
 
+        let a = gio::SimpleAction::new_stateful("clipboard", None, &self.clipboard.get().to_variant());
+        let ui = self.clone();
+        a.connect_activate(move |a, _| {
+            let on = !ui.clipboard.get();
+            ui.clipboard.set(on);
+            a.set_state(&on.to_variant());
+            let mut s = Settings::load();
+            s.clipboard = on;
+            s.save();
+            // What this computer copied meanwhile goes now.
+            ui.send_clipboard();
+        });
+        window.add_action(&a);
+
+        let a = gio::SimpleAction::new_stateful("read-only", None, &self.read_only.get().to_variant());
+        let ui = self.clone();
+        a.connect_activate(move |a, _| {
+            let on = !ui.read_only.get();
+            ui.read_only.set(on);
+            a.set_state(&on.to_variant());
+            let mut s = Settings::load();
+            s.read_only = on;
+            s.save();
+            if let (Some(c), Some(tx)) = (ui.conn.borrow().clone(), ui.tx.borrow().clone()) {
+                c.set_read_only(on, &tx);
+            }
+        });
+        window.add_action(&a);
+
         let unshare = gio::SimpleAction::new("unshare-folder", None);
         unshare.set_enabled(self.shared_folder.borrow().is_some());
         let a = gio::SimpleAction::new("share-folder", None);
@@ -736,6 +825,9 @@ impl Ui {
         let asked = Cell::new((0usize, 0usize));
         picture.add_tick_callback(move |p, _| {
             let (Some(ui), Some(conn)) = (ui.upgrade(), conn.upgrade()) else { return glib::ControlFlow::Break };
+            if let Some(v) = &*ui.viewer.borrow() {
+                v.pointer_follow();
+            }
             let scale = p.scale_factor().max(1) as usize;
             let want = ((p.width().max(0) as usize * scale).clamp(320, 8192), (p.height().max(0) as usize * scale).clamp(200, 8192));
             if p.width() <= 0 || p.height() <= 0 {
@@ -771,6 +863,7 @@ impl Viewer {
             eprintln!("pointer picture {}×{}, hot spot {},{}", c.width, c.height, c.hot_x, c.hot_y);
         }
         if c.width == 0 || c.height == 0 || c.rgba.chunks(4).all(|p| p[3] == 0) {
+            self.pointer.replace(None);
             self.picture.set_cursor_from_name(Some("none"));
             return;
         }
@@ -782,8 +875,49 @@ impl Viewer {
             &bytes,
             c.width * 4,
         );
-        let cursor = gdk::Cursor::from_texture(&texture, c.hot_x as i32, c.hot_y as i32, None);
-        self.picture.set_cursor(Some(&cursor));
+        self.pointer.replace(Some((texture.upcast(), c.hot_x as i32, c.hot_y as i32)));
+        self.pointer_scale.set(0.0);
+        self.pointer_follow();
+    }
+
+    /// Window pixels per session pixel: the session's pixels are screen
+    /// pixels (1/scale of a window pixel on a HiDPI screen), fewer when
+    /// the picture is scaled down to fit the window.
+    fn pointer_scale(&self) -> f64 {
+        let (sw, sh) = self.size.get();
+        let scale = self.picture.scale_factor().max(1) as f64;
+        let (pw, ph) = (self.picture.width(), self.picture.height());
+        let mut k = 1.0 / scale;
+        if sw > 0 && sh > 0 && pw > 0 && ph > 0 {
+            k = k.min(pw as f64 / sw as f64).min(ph as f64 / sh as f64);
+        }
+        k
+    }
+
+    /// Shows the remote pointer at the remote screen's scale (again, when
+    /// that changed).
+    fn pointer_follow(&self) {
+        let k = self.pointer_scale();
+        if (k - self.pointer_scale.get()).abs() < 0.01 {
+            return;
+        }
+        self.pointer_scale.set(k);
+        let Some((texture, hx, hy)) = self.pointer.borrow().clone() else { return };
+        let size = |n: i32| ((n as f64 * k).round() as i32).max(1);
+        let (w, h, hx, hy) = (size(texture.width()), size(texture.height()), (hx as f64 * k) as i32, (hy as f64 * k) as i32);
+        if trace() {
+            eprintln!("pointer shown at {w}×{h} window pixels ({k:.2} per session pixel)");
+        }
+        // The picture as it is, with the size it covers in window pixels
+        // (GTK scales it to the screen).
+        let cursor = gdk::Cursor::from_callback(
+            move |_, _, _, cw, ch, chx, chy| {
+                (*cw, *ch, *chx, *chy) = (w, h, hx, hy);
+                texture.clone()
+            },
+            None,
+        );
+        self.picture.set_cursor(cursor.as_ref());
     }
 
     fn refresh(&self, conn: &Connection) {

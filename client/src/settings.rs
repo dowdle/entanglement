@@ -21,6 +21,10 @@ pub struct Settings {
     pub microphone: bool,
     /// The folder shared with the session ("": none).
     pub shared_folder: String,
+    /// The session may only read the shared folder.
+    pub read_only: bool,
+    /// Copy and paste between the session and this computer.
+    pub clipboard: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +39,8 @@ impl Default for Settings {
             sound: true,
             microphone: false,
             shared_folder: String::new(),
+            read_only: false,
+            clipboard: true,
         }
     }
 }
@@ -65,6 +71,8 @@ impl Settings {
                 "sound" => s.sound = v != "false",
                 "microphone" => s.microphone = v == "true",
                 "shared_folder" => s.shared_folder = v,
+                "read_only" => s.read_only = v == "true",
+                "clipboard" => s.clipboard = v != "false",
                 _ => {}
             }
         }
@@ -79,7 +87,7 @@ impl Settings {
         let _ = std::fs::write(
             f,
             format!(
-                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\nsound = {}\nmicrophone = {}\nshared_folder = {}\n",
+                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\nsound = {}\nmicrophone = {}\nshared_folder = {}\nread_only = {}\nclipboard = {}\n",
                 self.server,
                 self.user,
                 self.desktop,
@@ -88,7 +96,9 @@ impl Settings {
                 self.resize_session,
                 self.sound,
                 self.microphone,
-                self.shared_folder.replace('\n', "")
+                self.shared_folder.replace('\n', ""),
+                self.read_only,
+                self.clipboard
             ),
         );
     }

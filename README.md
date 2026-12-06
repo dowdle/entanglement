@@ -184,24 +184,39 @@ viewer a decoder (the client: GStreamer's VA-API, NVIDIA, libav or
 OpenH264 decoder; browsers: WebCodecs; TigerVNC 1.14 and newer); a
 moment after it stops, the screen is sent again without loss.
 
+The session's keyboard layout follows the client computer's (GTK 4.18 and
+newer tell it): it is put first in the user's own list of layouts for as
+long as the session runs, and the list is put back when the session ends.
+GNOME and Plasma type only what the session's layout has, so with other
+viewers (TigerVNC, browsers), whose layout is not known, the session's
+layout should match the keyboard in use.
+
 Sound travels in the same SSH connection. Each session has its own
 "Entanglement" speakers and microphone (made its defaults): what the
 session plays comes out of the client computer (**Play Sound**, on unless
 turned off), and while an application in the session records, the client's
 microphone is recorded and sent, but only after **Use Microphone** has
-been turned on in the menu. The client plays and records with `pw-cat`
+been turned on in the menu. Sound goes as Opus (about 130 kbit/s; the
+microphone about 32 kbit/s), as it does to browsers; other VNC viewers get
+it uncompressed (1.5 Mbit/s). The client plays and records with `pw-cat`
 (`pipewire-utils` on Fedora, `pipewire-bin` on Debian/Ubuntu).
 
 **Share a Folder…** in the menu shares one folder of the client computer
 with the session, now and in later connections, until **Stop Sharing the
 Folder**. It appears in the session as `~/Entanglement/NAME` while the
-client is connected. The client serves it with OpenSSH's `sftp-server`
+client is connected; with **Read-Only** on, the session can read it but
+not change it. The client serves it with OpenSSH's `sftp-server`
 inside a bubblewrap sandbox that holds only that folder (and the system's
 programs, read-only), so the server cannot reach any other file of the
 client computer. The client needs `bwrap` (`bubblewrap`) and
 `sftp-server` (`openssh-server` on Fedora, `openssh-sftp-server` on
 Debian/Ubuntu); the server needs `sshfs` (`fuse-sshfs` on Fedora, `sshfs`
 on Debian/Ubuntu).
+
+Text copied on either side can be pasted on the other; **Share Clipboard**
+in the menu turns that off (and on again). On a HiDPI screen the session
+has the screen's pixels, and the remote pointer is shown at its size in
+the session (smaller too when the picture is scaled down to fit).
 
 Without the client, any VNC viewer works through socat:
 

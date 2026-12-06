@@ -83,6 +83,60 @@ const ENT_FILE_STATUS: u8 = 4;
 const ENT_SHARE: u8 = 1;
 const ENT_SHARE_DATA: u8 = 2;
 const ENT_UNSHARE: u8 = 3;
+/// "Ent" 3: the viewer takes sound as Opus. It is told so (to the viewer:
+/// [ENT_OPUS_OFFER, 0, 0]); then the sound comes as Opus packets
+/// ([ENT_OPUS_SOUND, 0, 0, len, packet]: 20 ms, 48 kHz stereo) between
+/// QEMU's "begin" and "end", and the viewer may send the microphone as
+/// Opus ([ENT_MIC_OPUS, 0, 0, len, packet]: 48 kHz mono).
+const ENC_ENT_OPUS: i32 = -0x456e_7403;
+const ENT_OPUS_SOUND: u8 = 5;
+const ENT_OPUS_OFFER: u8 = 6;
+const ENT_MIC_OPUS: u8 = 4;
+/// "Ent" 4: the viewer can tell its keyboard layout. It is told it may
+/// ([ENT_LAYOUT_OFFER, 0, 0]), then sends [ENT_LAYOUT, 0, 0, len, XKB
+/// layout] ("de", "fr+azerty") at the start and when it changes.
+const ENC_ENT_LAYOUT: i32 = -0x456e_7404;
+const ENT_LAYOUT_OFFER: u8 = 7;
+const ENT_LAYOUT: u8 = 5;
+/// Opus: 20 ms packets; sound at 128 kbit/s.
+const OPUS_FRAMES: usize = 960;
+const OPUS_BITRATE: i32 = 128_000;
+
+/// The session's sound as Opus packets for one viewer.
+struct OpusOut {
+    enc: opus::Encoder,
+    /// Samples (interleaved) waiting for a whole packet.
+    pending: Vec<i16>,
+    packet: Vec<u8>,
+}
+
+impl OpusOut {
+    fn new() -> Result<OpusOut> {
+        let mut enc = opus::Encoder::new(audio::RATE, opus::Channels::Stereo, opus::Application::Audio)?;
+        enc.set_bitrate(opus::Bitrate::Bits(OPUS_BITRATE))?;
+        Ok(OpusOut { enc, pending: Vec::new(), packet: vec![0; 4000] })
+    }
+
+    /// Adds 16-bit stereo sound; whole packets go into `msg`.
+    fn push(&mut self, data: &[u8], msg: &mut Vec<u8>) -> Result<()> {
+        self.pending.extend(data.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)));
+        let n = OPUS_FRAMES * audio::CHANNELS as usize;
+        while self.pending.len() >= n {
+            let len = self.enc.encode(&self.pending[..n], &mut self.packet)?;
+            self.pending.drain(..n);
+            msg.extend_from_slice(&[MSG_ENT, ENT_OPUS_SOUND, 0, 0]);
+            msg.extend_from_slice(&(len as u32).to_be_bytes());
+            msg.extend_from_slice(&self.packet[..len]);
+        }
+        Ok(())
+    }
+
+    /// The sound paused: the rest (under 20 ms) is dropped. Sent later,
+    /// after the pause, it would be heard as a click.
+    fn discard(&mut self) {
+        self.pending.clear();
+    }
+}
 
 /// QEMU audio: the only format offered (16-bit signed, stereo, 48 kHz).
 const QEMU_AUDIO_S16: u8 = 3;
@@ -152,6 +206,8 @@ pub struct Server {
     /// What the session's speakers play.
     pub sound: Arc<Sound>,
     pub clipboard: Arc<Clipboard>,
+    /// Makes the session's keyboard layout the viewer's.
+    pub layout: Arc<crate::layout::Follower>,
 }
 
 /// Changes the desktop's screen size (VNC SetDesktopSize). It only asks:
@@ -330,6 +386,7 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> 
             resize: server.resize.clone(),
             sound: server.sound.clone(),
             clipboard: server.clipboard.clone(),
+            layout: server.layout.clone(),
             writer: writer.clone(),
             viewer,
         };
@@ -393,6 +450,7 @@ struct ViewerContext {
     resize: Option<Arc<dyn Resize>>,
     sound: Arc<Sound>,
     clipboard: Arc<Clipboard>,
+    layout: Arc<crate::layout::Follower>,
     writer: Arc<Mutex<UnixStream>>,
     viewer: u64,
     shares: Arc<Shares>,
@@ -401,6 +459,9 @@ struct ViewerContext {
 fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, vnc: &mut VncInput) -> Result<()> {
     let (frames, input, resize, sound) = (&*ctx.frames, &*ctx.input, ctx.resize.as_deref(), &*ctx.sound);
     let mut kind = [0u8];
+    // The microphone as Opus (made when it first comes).
+    let mut mic_opus: Option<opus::Decoder> = None;
+    let mut mic_pcm = vec![0i16; 5760];
     loop {
         if conn.read(&mut kind)? == 0 {
             return Ok(());
@@ -505,9 +566,26 @@ fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerConte
                 conn.read_exact(&mut data)?;
                 match op {
                     ENT_MIC_DATA => sound.speak(&data),
+                    ENT_MIC_OPUS => {
+                        if mic_opus.is_none() {
+                            if crate::trace() {
+                                eprintln!("microphone: Opus");
+                            }
+                            mic_opus = Some(opus::Decoder::new(audio::RATE, opus::Channels::Mono)?);
+                        }
+                        match mic_opus.as_mut().unwrap().decode(&data, &mut mic_pcm, false) {
+                            Ok(n) => sound.speak(&mic_pcm[..n].iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>()),
+                            Err(e) => eprintln!("microphone: a bad Opus packet: {e}"),
+                        }
+                    }
                     ENT_SHARE => ctx.shares.start(id, &String::from_utf8_lossy(&data)),
                     ENT_SHARE_DATA => ctx.shares.data(id, &data),
                     ENT_UNSHARE => ctx.shares.stop(id),
+                    ENT_LAYOUT => {
+                        // It runs programs: not in the way of input.
+                        let (layout, name) = (ctx.layout.clone(), String::from_utf8_lossy(&data).into_owned());
+                        std::thread::spawn(move || layout.follow(&name));
+                    }
                     op => bail!("unknown Entanglement message {op} from the viewer"),
                 }
             }
@@ -596,18 +674,32 @@ fn send_extras(
     let mut silent_since = Instant::now();
     let mut caps_sent = false;
     let mut files_offered = false;
+    let mut opus_offered = false;
+    let mut layout_offered = false;
+    let mut opus_out: Option<OpusOut> = None;
     let mut clip_serial = 0;
     let mut msg = Vec::new();
     loop {
         let piece = pieces.recv_timeout(Duration::from_millis(200));
-        let (on, mic, known, ext, viewer_caps) = {
+        let (on, mic, known, ext, viewer_caps, opus) = {
             let s = shared.lock().unwrap();
             if s.gone {
                 return Ok(());
             }
-            (s.sound_on && s.sound_format_ok, s.mic_offered, s.encodings_known, s.encodings.contains(&ENC_EXT_CLIPBOARD), s.clip_caps)
+            let opus = s.encodings.contains(&ENC_ENT_OPUS);
+            (s.sound_on && s.sound_format_ok, s.mic_offered, s.encodings_known, s.encodings.contains(&ENC_EXT_CLIPBOARD), s.clip_caps, opus)
         };
         msg.clear();
+        if known && opus && !opus_offered {
+            opus_offered = true;
+            msg.extend_from_slice(&[MSG_ENT, ENT_OPUS_OFFER, 0, 0]);
+        }
+        if known && !layout_offered {
+            layout_offered = true;
+            if shared.lock().unwrap().encodings.contains(&ENC_ENT_LAYOUT) {
+                msg.extend_from_slice(&[MSG_ENT, ENT_LAYOUT_OFFER, 0, 0]);
+            }
+        }
         if known && !files_offered {
             files_offered = true;
             if shared.lock().unwrap().encodings.contains(&ENC_ENT_FILES) && files::available() {
@@ -640,6 +732,9 @@ fn send_extras(
         if piece.is_ok() {
             silent_since = Instant::now();
         }
+        if let (Err(RecvTimeoutError::Timeout), Some(o)) = (&piece, &mut opus_out) {
+            o.discard();
+        }
         if mic && sound.mic_wanted() != mic_asked {
             mic_asked = !mic_asked;
             msg.extend_from_slice(&[MSG_ENT, if mic_asked { ENT_MIC_START } else { ENT_MIC_STOP }, 0, 0]);
@@ -647,12 +742,22 @@ fn send_extras(
         match piece {
             Ok(data) if on => {
                 if !playing {
+                    if crate::trace() {
+                        eprintln!("sound to a viewer: {}", if opus { "Opus" } else { "PCM" });
+                    }
                     msg.extend_from_slice(&[255, 1, 0, 1]); // begin
                     playing = true;
                 }
-                msg.extend_from_slice(&[255, 1, 0, 2]);
-                msg.extend_from_slice(&(data.len() as u32).to_be_bytes());
-                msg.extend_from_slice(&data);
+                if opus {
+                    if opus_out.is_none() {
+                        opus_out = Some(OpusOut::new()?);
+                    }
+                    opus_out.as_mut().unwrap().push(&data, &mut msg)?;
+                } else {
+                    msg.extend_from_slice(&[255, 1, 0, 2]);
+                    msg.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                    msg.extend_from_slice(&data);
+                }
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             // Turned off, or a pause.
@@ -1021,6 +1126,7 @@ mod tests {
             resize: None,
             sound: Default::default(),
             clipboard: Default::default(),
+            layout: Arc::new(crate::layout::Follower::new(false, std::path::Path::new("/nonexistent/vnc.sock"))),
         });
         let (mut viewer, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
@@ -1105,6 +1211,7 @@ mod tests {
             resize: Some(Arc::new(Desk(frames.clone()))),
             sound: Default::default(),
             clipboard: Default::default(),
+            layout: Arc::new(crate::layout::Follower::new(false, std::path::Path::new("/nonexistent/vnc.sock"))),
         });
         let (mut v, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
@@ -1168,6 +1275,7 @@ mod tests {
             resize: None,
             sound: Default::default(),
             clipboard: Default::default(),
+            layout: Arc::new(crate::layout::Follower::new(false, std::path::Path::new("/nonexistent/vnc.sock"))),
         });
         let (mut v, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
@@ -1197,6 +1305,44 @@ mod tests {
     }
 
     #[test]
+    fn opus_packets() {
+        // 1.5 packets of a 440 Hz tone: one packet; the rest waits for
+        // more, or is dropped.
+        let pcm: Vec<u8> = (0..OPUS_FRAMES * 3 / 2)
+            .flat_map(|i| {
+                let v = ((i as f64 * 440.0 * std::f64::consts::TAU / 48000.0).sin() * 8000.0) as i16;
+                [v, v]
+            })
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut out = OpusOut::new().unwrap();
+        let mut msg = Vec::new();
+        out.push(&pcm, &mut msg).unwrap();
+        let packets = |msg: &[u8]| {
+            let mut v = Vec::new();
+            let mut m = msg;
+            while !m.is_empty() {
+                assert_eq!(&m[..4], &[MSG_ENT, ENT_OPUS_SOUND, 0, 0]);
+                let len = u32::from_be_bytes(m[4..8].try_into().unwrap()) as usize;
+                v.push(m[8..8 + len].to_vec());
+                m = &m[8 + len..];
+            }
+            v
+        };
+        assert_eq!(packets(&msg).len(), 1);
+        assert_eq!(out.pending.len(), OPUS_FRAMES);
+        let mut dec = opus::Decoder::new(48000, opus::Channels::Stereo).unwrap();
+        let mut buf = vec![0i16; 5760 * 2];
+        let n = dec.decode(&packets(&msg)[0], &mut buf, false).unwrap();
+        assert_eq!(n, OPUS_FRAMES);
+        out.discard();
+        let mut more = Vec::new();
+        out.push(&pcm[..OPUS_FRAMES * 4], &mut more).unwrap();
+        assert_eq!(packets(&more).len(), 1);
+        assert!(out.pending.is_empty());
+    }
+
+    #[test]
     fn sends_sound() {
         let frames = Arc::new(Frames::default());
         frames.publish(400, 300, vec![0; 400 * 300]);
@@ -1216,6 +1362,7 @@ mod tests {
             resize: None,
             sound: sound.clone(),
             clipboard: Default::default(),
+            layout: Arc::new(crate::layout::Follower::new(false, std::path::Path::new("/nonexistent/vnc.sock"))),
         });
         let (mut v, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));

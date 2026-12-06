@@ -35,12 +35,41 @@ const PAM_SERVICE: &str = "entanglement";
 
 /// Plasma: KWin is started by a user unit; a drop-in in the runtime folder
 /// (gone at logout, so normal logins are not affected) gives it a virtual
-/// screen. Runs as the user.
+/// screen and no on-screen keyboard. Programs of no use in a remote session
+/// are masked for this session the same way: phone pairing (kdeconnectd
+/// listens on the network, and would for every user), update notices
+/// (remote sessions may not install updates), the Xwayland screen-sharing
+/// bridge. About 450 MB a session. Runs as the user.
 const PLASMA: &str = r#"d="$XDG_RUNTIME_DIR/systemd/user/plasma-kwin_wayland.service.d"
 mkdir -p "$d" &&
-printf '[Service]\nExecStart=\nExecStart=/usr/bin/kwin_wayland_wrapper --xwayland --virtual --width %s --height %s\n' "$1" "$2" > "$d/entanglement.conf" &&
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/kwin_wayland_wrapper --xwayland --virtual --width %s --height %s --inputmethod /bin/false\n' "$1" "$2" > "$d/entanglement.conf" &&
+systemctl --user mask --runtime --quiet \
+    'app-org.kde.kdeconnect.daemon@autostart.service' \
+    'app-org.kde.discover.notifier@autostart.service' \
+    'app-org.kde.xwaylandvideobridge@autostart.service' 2>/dev/null
+# kdeconnectd is started by D-Bus (the system tray asks for it).
+mkdir -p "$XDG_RUNTIME_DIR/dbus-1/services" &&
+printf '[D-BUS Service]\nName=org.kde.kdeconnect\nExec=/bin/false\n' > "$XDG_RUNTIME_DIR/dbus-1/services/org.kde.kdeconnect.service"
+busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig >/dev/null 2>&1
 systemctl --user daemon-reload
 exec /usr/bin/startplasma-wayland"#;
+
+/// Undoes PLASMA's changes when the session ends: the runtime folder
+/// outlives it if the user stays logged in (over SSH, or lingering), and a
+/// local Plasma login must get its keyboard and programs.
+const PLASMA_UNDO: &str = r#"rm -f "$XDG_RUNTIME_DIR/systemd/user/plasma-kwin_wayland.service.d/entanglement.conf"
+systemctl --user unmask --runtime --quiet \
+    'app-org.kde.kdeconnect.daemon@autostart.service' \
+    'app-org.kde.discover.notifier@autostart.service' \
+    'app-org.kde.xwaylandvideobridge@autostart.service' 2>/dev/null
+rm -f "$XDG_RUNTIME_DIR/dbus-1/services/org.kde.kdeconnect.service"
+busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig >/dev/null 2>&1
+exec systemctl --user daemon-reload"#;
+
+/// Puts back the user's keyboard layouts, which the agent changed to the
+/// viewer's (it wrote this script before its first change).
+const LAYOUT_UNDO: &str = r#"f="$XDG_RUNTIME_DIR/entanglement/layout-undo.sh"
+if [ -f "$f" ]; then sh "$f"; rm -f "$f"; fi"#;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -146,6 +175,7 @@ fn run(name: &str) -> Result<()> {
     // Leftovers of an earlier desktop session that did not end cleanly
     // (the user has no other desktop session: checked above).
     stop_graphical_session(&user, &env);
+    run_as(&user, &env, LAYOUT_UNDO);
 
     let (w, h) = (width.to_string(), height.to_string());
     let mut desktop_proc = match desktop {
@@ -213,6 +243,10 @@ fn run(name: &str) -> Result<()> {
     // is stopped, and the user's systemd outlives the session if they are
     // also logged in over SSH).
     stop_graphical_session(&user, &env);
+    run_as(&user, &env, LAYOUT_UNDO);
+    if desktop == Desktop::Plasma {
+        run_as(&user, &env, PLASMA_UNDO);
+    }
     if let Some(mut a) = agent {
         signal(&a, libc::SIGTERM);
         for _ in 0..20 {
@@ -275,6 +309,19 @@ fn stop_graphical_session(user: &User, env: &[(String, String)]) {
     };
     // Plasma takes over 10 s to stop everything.
     for _ in 0..300 {
+        if let Ok(Some(_)) = c.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = c.kill();
+    let _ = c.wait();
+}
+
+/// Runs a shell script as the user and waits for it (at most 10 s).
+fn run_as(user: &User, env: &[(String, String)], script: &str) {
+    let Ok(mut c) = spawn_as(user, env, "/bin/sh", &["-c", script]) else { return };
+    for _ in 0..100 {
         if let Ok(Some(_)) = c.try_wait() {
             return;
         }

@@ -75,11 +75,37 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   local desktop), `--end` leaves nothing running; GNOME unchanged.
 - Like a local desktop, Plasma locks the screen after 5 minutes without
   input; the user unlocks with their password.
+- Lighter Plasma sessions (2026-12-06): KWin gets `--inputmethod
+  /bin/false` (no on-screen keyboard; an empty value means the default),
+  and for the session only (runtime folder) the autostart units of
+  kdeconnectd, DiscoverNotifier and xwaylandvideobridge are masked and
+  kdeconnectd's D-Bus activation points at /bin/false (the system tray
+  tries a few times at start, then stops). kdeconnectd also listened on
+  the network, once per user. The polkit agent stays (authentication
+  prompts). When the session ends all of it is undone, since the runtime
+  folder outlives it if the user is still logged in. Measured in the VM:
+  the session's processes use about 490 MB less (cgroup 995 → 883 MB just
+  after start); the desktop looks the same.
+- The session's keyboard layout follows the viewer's (2026-12-06):
+  viewers that list "Ent" 4 (-0x456e7404) are told they may (message 230,
+  op 7) and send the XKB layout (op 5: "de", "fr+azerty") at the start
+  and when it changes. The agent puts it first in the user's layouts and
+  makes it current: GNOME's input-sources `sources` and `mru-sources`
+  (GNOME Shell picks the most recently used), Plasma's kxkbrc written
+  with `kwriteconfig6 --notify` (KWin rereads it on KConfig's change
+  notice, not on the old `org.kde.keyboard reloadConfig` signal) and
+  `setLayout 0`. Before the first change it writes
+  `$XDG_RUNTIME_DIR/entanglement/layout-undo.sh`, which
+  entanglement-session runs when the session ends (and before one
+  starts, after a crash). Key symbols sent as Unicode (0x1000000 + code
+  point) are turned into the classic ones (EuroSign) first. Tested in
+  the VM: a client in a German Plasma session → alice's GNOME and Plasma
+  sessions (US): `de` made current, "zy ü ö ß € @ <>|" typed as sent
+  on both; alice's settings back after each session.
 - Later: KWin's libei input (`org.kde.KWin.EIS.RemoteDesktop`) once
-  fake_input goes away; leaving Plasma's on-screen keyboard and polkit
-  agent out of remote sessions (about 500 MB of the 1.3 GB a session
-  uses); the Wayland keymap changes when the user switches layouts are
-  followed, but not yet tested.
+  fake_input goes away; a layout change during the connection (sent by
+  the client; not yet tested); the web client (browsers do not tell the
+  layout's name).
 
 ## 4. Linux client — in progress
 - Done (2026-12-05): `entanglement` (crate `client`, GTK 4 + libadwaita).
@@ -146,9 +172,14 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   (GdkMemoryTextureBuilder with the previous texture and an update region;
   past 64 areas, the area around them all). The client needs GTK 4.16.
   Checked against a raw capture after typing in KRunner.
-- Left: HiDPI clients (the pointer picture is in the session's pixels and
-  would show at twice its size on a 2× screen); the pointer picture is not
-  scaled when the session is scaled down to fit the window.
+- The pointer's picture is shown at the session's scale (2026-12-06):
+  GTK 4.16's `Cursor::from_callback` gets the picture as it is and the
+  size it covers in window pixels: its size × min(1/scale factor, the
+  fit of a picture scaled down), redone when that changes (checked on
+  the window's frame clock). Before, it showed at twice its size on a 2×
+  screen and was not made smaller with a scaled-down picture. Tested in
+  the VM at scale 1 only (32×32 → 32×32); HiDPI not tried on real
+  hardware.
 
 ## 5. Sound
 - In the VNC connection rather than a second SSH forward (it comes back
@@ -180,8 +211,19 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   in bob's session (tone in alice's session → client → bob's speakers;
   bob's microphone → client → alice's recording, 0.5 s to start), and both
   toggles off.
-- Later: Opus (needs libopus), so sound fits slower links; a delay
-  measurement.
+- Opus: done (2026-12-06). Viewers that list "Ent" 3 (-0x456e7403) are
+  told the server takes Opus (message 230, op 6), get the sound as Opus
+  packets (op 5: 20 ms, 48 kHz stereo, 128 kbit/s) between QEMU's begin
+  and end, and may send the microphone as Opus (op 4, mono; the client
+  uses 32 kbit/s). The client asks for it and sends Opus once offered;
+  the web server now asks the agent for Opus and passes packets through
+  both ways (it no longer links libopus). At a pause, the rest of a
+  packet (under 20 ms) is dropped: sent late, it was heard as a click.
+  Tested in the VM: a 2 s 440 Hz tone in alice's session → client in
+  bob's session: 1.96 s at 440 Hz; a tone in bob's microphone → client
+  → alice's recording: 441 Hz throughout; Chromium's sound and fake
+  microphone through the web server.
+- Later: a delay measurement.
 
 ## 6. Clipboard and files
 - Copy and paste (text) between the client and the session: done.
@@ -205,8 +247,12 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     GNOME ↔ TigerVNC through GNOME Text Editor (`wl-copy` cannot work on
     a headless GNOME: no keyboard), and the client in bob's session ↔
     alice's GNOME session, both ways, with non-ASCII text and line ends.
-  - Later: other formats (HTML, images), primary selection; a menu switch
-    to turn clipboard sharing off.
+  - Client menu: **Share Clipboard** (remembered; on unless turned off):
+    when off, nothing is sent and the session's copies are not taken;
+    turned on, what was copied meanwhile goes. Tested in the VM: off,
+    alice's copy did not reach bob's clipboard; on, it did.
+  - Later: other formats (HTML, images), primary selection; an
+    administrator's setting to turn it off for everyone.
 - Sharing a folder of the client computer with the session: done.
   - The client runs OpenSSH's `sftp-server` in a bubblewrap sandbox
     (`--unshare-all`; /usr and a few /etc files read-only, the folder at
@@ -226,7 +272,12 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     command cannot read the home folder or /etc/shadow, or write outside
     the folder. The mount works the same on GNOME (it is the agent's, not
     the desktop's), but was only tried on Plasma.
-  - Later: several folders, read-only shares, printers.
+  - Read-only shares (2026-12-06): **Read-Only** in the menu
+    (remembered); `sftp-server -R`, and the folder is mounted read-only
+    in the sandbox too. Changing it shares the folder again. Tested: the
+    session can read the file but not write, delete or create; with it
+    off, writing works.
+  - Later: several folders, printers.
 
 ## 7. Web client
 - HTTPS login page served by the server; the desktop in the browser
@@ -352,8 +403,9 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
 
 ## Known limits
 
-- Only characters the session's keyboard layout has can be typed (the
-  agent maps key symbols to the layout's keys): with a US layout, "é" from
-  a French keyboard is lost. Fix: type such characters through a spare key
-  given the symbol for the moment, or make the session's layout follow the
-  client's.
+- Only characters the session's keyboard layout has can be typed: GNOME
+  (mutter 51 looks a symbol up in the current layout only) and KWin
+  (fake_input takes key codes; 6.8 has no virtual-keyboard protocol)
+  drop the rest, and neither takes a keymap from a client, so a spare key
+  cannot be given a symbol. With the client the session's layout follows
+  the client's; other viewers need the session's layout to match.

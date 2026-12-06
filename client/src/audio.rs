@@ -94,7 +94,7 @@ impl Recorder {
         self.child.is_some()
     }
 
-    pub fn start(&mut self, name: &str, send: impl Fn(&[u8]) -> bool + Send + 'static) {
+    pub fn start(&mut self, name: &str, mut send: impl FnMut(&[u8]) -> bool + Send + 'static) {
         if self.child.is_some() {
             return;
         }

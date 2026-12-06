@@ -7,6 +7,7 @@ mod audio;
 mod clipboard;
 mod files;
 mod h264;
+mod layout;
 mod connection;
 mod rfb;
 mod settings;
