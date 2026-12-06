@@ -1,0 +1,8 @@
+{
+    "parentMode": "user",
+    "panel": {
+        "left": ["activities"],
+        "center": ["dateMenu"],
+        "right": ["screenRecording", "dwellClick", "a11y", "keyboard", "quickSettings"]
+    }
+}

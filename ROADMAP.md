@@ -47,9 +47,29 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   agent restart after a crash, logout from GNOME cleans up, `--end`, the
   session limit, the disconnected timeout, refusal when the user already
   has another desktop session.
-- Later: the "screen is being shared" indicator GNOME shows in remote
-  sessions; a Debian PAM file; an SELinux policy module instead of the
-  `xdm_exec_t` label.
+- GNOME's "screen is being shared" button (2026-12-06): GNOME Shell
+  shows it for every remote desktop session, and its stop button would
+  cut the user off from their own session. GNOME sessions now run GNOME
+  Shell in an "entanglement" mode (`/usr/share/gnome-shell/modes/
+  entanglement.json`: the user mode, its panel without `screenSharing`;
+  the way GNOME Classic has its own), chosen by a runtime drop-in for
+  `org.gnome.Shell@user.service` (`--mode=entanglement`; GNOME 49 and
+  newer) and `GNOME_SHELL_SESSION_MODE` (GNOME 48, whose shell unit gives
+  no mode; also set in the user's systemd environment), both removed when
+  the session ends. Without the mode file, the normal mode. Tested on
+  Fedora (GNOME 51) and Debian 13 (GNOME 48, from the .deb): the button
+  is gone, the rest of the panel and the overview as before; with the
+  mode file moved away, the button is back (control).
+- Debian PAM file: done (stage 8).
+- SELinux policy module (2026-12-06): the RPM ships `entanglement.pp`
+  (data/selinux: only the file context, `xdm_exec_t` for
+  entanglement-session) and installs it with Fedora's
+  `%selinux_modules_install` / relabel macros instead of `semanage
+  fcontext` in %post (an earlier package's local entry is removed).
+  Tested in the VM: reinstall (module loaded, local entry gone, label
+  right), removal (module unloaded), install again, a GNOME session.
+  The by-hand install still uses semanage. A confined domain of its own
+  would need most of a display manager's rights; not planned.
 
 ## 3. KDE Plasma — done 2026-12-05
 - The agent picks its backend from `XDG_CURRENT_DESKTOP`. On Plasma it
@@ -103,11 +123,14 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   sessions (US): `de` made current, "zy ü ö ß € @ <>|" typed as sent
   on both; alice's settings back after each session.
 - Later: KWin's libei input (`org.kde.KWin.EIS.RemoteDesktop`) once
-  fake_input goes away; a layout change during the connection (sent by
-  the client; not yet tested); the web client (browsers do not tell the
+  fake_input goes away; the web client (browsers do not tell the
   layout's name).
+- A layout change during the connection follows too: tested with bob's
+  Plasma at "de,us" switched to US while connected to alice's Plasma
+  (her list became "us,de"; GDK notifies a few times, the client sends
+  only changes).
 
-## 4. Linux client — in progress
+## 4. Linux client — done 2026-12-06
 - Done (2026-12-05): `entanglement` (crate `client`, GTK 4 + libadwaita).
   - Login window: server (`host`, `host:port`, `[v6]:port`), user name,
     desktop for a new session, window or full screen; remembered in
@@ -223,7 +246,14 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   bob's session: 1.96 s at 440 Hz; a tone in bob's microphone → client
   → alice's recording: 441 Hz throughout; Chromium's sound and fake
   microphone through the web server.
-- Later: a delay measurement.
+- Delay (2026-12-06, VM, client in bob's session ← alice's Plasma): the
+  same recorder (`pw-record` of the speakers' monitor, stopped by
+  `timeout`, so first loud sample − length is comparable) on alice's own
+  speakers and on bob's: the client's sound is 49 or 92 ms behind (5
+  runs; two clusters ~43 ms apart, PipeWire's quantum). That is the agent's
+  capture, 20 ms Opus packets, SSH on one machine, decoding and pw-cat's
+  60 ms buffer. A real network adds its round trip's half.
+- Later: the microphone's delay (same method, not measured).
 
 ## 6. Clipboard and files
 - Copy and paste (text) between the client and the session: done.
@@ -251,8 +281,15 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     when off, nothing is sent and the session's copies are not taken;
     turned on, what was copied meanwhile goes. Tested in the VM: off,
     alice's copy did not reach bob's clipboard; on, it did.
-  - Later: other formats (HTML, images), primary selection; an
-    administrator's setting to turn it off for everyone.
+  - Server settings (2026-12-06): `clipboard = both | to-session |
+    from-session | off` and `folder_sharing = yes | no` in
+    entanglement.conf, passed to the agent (`--clipboard`,
+    `--no-folder-sharing`), which enforces them: viewers' copies are not
+    taken, the session's text (and other viewers') is not given, the
+    folder offer is not sent and shares are refused. Tested in the VM
+    with test viewers: to-session (in yes, out no, no folder offer),
+    from-session (out yes, in no, folders offered).
+  - Later: other formats (HTML, images), primary selection.
 - Sharing a folder of the client computer with the session: done.
   - The client runs OpenSSH's `sftp-server` in a bubblewrap sandbox
     (`--unshare-all`; /usr and a few /etc files read-only, the folder at

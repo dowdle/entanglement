@@ -117,6 +117,8 @@ fn config() -> Result<()> {
     println!("web_certificate = {}", path(&c.web_certificate));
     println!("web_key = {}", path(&c.web_key));
     println!("ssh_port = {}", c.ssh_port);
+    println!("clipboard = {}", c.clipboard);
+    println!("folder_sharing = {}", if c.folder_sharing { "yes" } else { "no" });
     Ok(())
 }
 

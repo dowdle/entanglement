@@ -638,8 +638,8 @@ fn extended_clipboard(data: &[u8], shared: &Mutex<Shared>, ctx: &ViewerContext) 
             None
         }
         // The viewer pastes: give the session's text.
-        EXT_REQUEST if text => ctx.clipboard.current().1.map(|t| server_message(EXT_PROVIDE | EXT_TEXT, &provide_payload(&t))),
-        EXT_PEEK => Some(server_message(EXT_NOTIFY | if ctx.clipboard.current().1.is_some() { EXT_TEXT } else { 0 }, &[])),
+        EXT_REQUEST if text => ctx.clipboard.for_viewers().1.map(|t| server_message(EXT_PROVIDE | EXT_TEXT, &provide_payload(&t))),
+        EXT_PEEK => Some(server_message(EXT_NOTIFY | if ctx.clipboard.for_viewers().1.is_some() { EXT_TEXT } else { 0 }, &[])),
         // The viewer copied text: take it straight away.
         EXT_NOTIFY if text => Some(server_message(EXT_REQUEST | EXT_TEXT, &[])),
         EXT_PROVIDE if text => {
@@ -712,7 +712,7 @@ fn send_extras(
         }
         // The clipboard changed (not by this viewer): once the viewer has
         // said what it takes.
-        let (serial, text, origin) = clip.current();
+        let (serial, text, origin) = clip.for_viewers();
         if serial != clip_serial && known && (!ext || viewer_caps != 0) {
             clip_serial = serial;
             if let Some(t) = text.filter(|_| origin != Some(viewer)) {

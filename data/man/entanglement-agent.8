@@ -3,6 +3,13 @@
 entanglement-agent \- the VNC server inside an Entanglement session
 .SH SYNOPSIS
 .B entanglement-agent
+.RB [ \-\-socket
+.IR PATH ]
+.RB [ \-\-size
+.IR W x H ]
+.RB [ \-\-clipboard
+.IR WAY ]
+.RB [ \-\-no\-folder\-sharing ]
 .SH DESCRIPTION
 Started by
 .B entanglement-session
@@ -14,6 +21,30 @@ in the user's runtime directory, which
 connects to. It also carries the session's sound and microphone, the
 clipboard, shared folders, and moving pictures as H.264 where GStreamer
 has an encoder.
+.SH OPTIONS
+.TP
+.BI \-\-socket " PATH"
+Where to listen (default
+.IR $XDG_RUNTIME_DIR/entanglement/vnc.sock ).
+.TP
+.BI \-\-size " W" x H
+The screen size to expect at first.
+.TP
+.BI \-\-clipboard " WAY"
+.BR both ,
+.BR to-session ,
+.B from-session
+or
+.BR off :
+which way copied text may go (from the
+.B clipboard
+setting of
+.BR entanglement.conf (5)).
+.TP
+.B \-\-no\-folder\-sharing
+Refuse shared folders (the
+.B folder_sharing
+setting).
 .SH ENVIRONMENT
 .TP
 .B ENTANGLEMENT_TRACE=1

@@ -28,6 +28,8 @@ use anyhow::{Context, Result, bail};
 
 const USAGE: &str = "\
 Usage: entanglement-agent [--socket PATH] [--size WIDTHxHEIGHT]
+                          [--clipboard both|to-session|from-session|off]
+                          [--no-folder-sharing]
 
 Serves this desktop session's screen over VNC on a Unix socket that only
 this user can open (default: $XDG_RUNTIME_DIR/entanglement/vnc.sock).
@@ -41,11 +43,19 @@ struct Options {
     socket: PathBuf,
     width: u32,
     height: u32,
+    clipboard: clipboard::Policy,
+    folders: bool,
 }
 
 fn options() -> Result<Options> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set: run this inside a session")?;
-    let mut o = Options { socket: PathBuf::from(runtime).join("entanglement/vnc.sock"), width: 1280, height: 800 };
+    let mut o = Options {
+        socket: PathBuf::from(runtime).join("entanglement/vnc.sock"),
+        width: 1280,
+        height: 800,
+        clipboard: clipboard::Policy::default(),
+        folders: true,
+    };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -59,6 +69,11 @@ fn options() -> Result<Options> {
                     bail!("--size: between 64 and 8192 pixels each way");
                 }
             }
+            "--clipboard" => {
+                let s = args.next().context("--clipboard needs both, to-session, from-session or off")?;
+                o.clipboard = clipboard::Policy::parse(&s).with_context(|| format!("--clipboard: {s:?} is not both, to-session, from-session or off"))?;
+            }
+            "--no-folder-sharing" => o.folders = false,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -101,7 +116,11 @@ fn run() -> Result<()> {
     let current = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let is = |name: &str| current.split(':').any(|d| d.eq_ignore_ascii_case(name));
     let frames = Arc::new(frame::Frames::default());
-    let clip = Arc::new(clipboard::Clipboard::default());
+    let clip = Arc::new(clipboard::Clipboard::new(o.clipboard));
+    files::allow(o.folders);
+    if o.clipboard != clipboard::Policy::default() || !o.folders {
+        eprintln!("clipboard: {:?}; shared folders: {}", o.clipboard, if o.folders { "allowed" } else { "not allowed" });
+    }
     let socket = o.socket.clone();
     let (input, resize): (Arc<dyn input::Input>, Option<Arc<dyn rfb::Resize>>) = if is("KDE") {
         let session = kde::Session::start(o.width, o.height, clip.clone())?;

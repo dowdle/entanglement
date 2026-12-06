@@ -1,0 +1,5 @@
+# Entanglement: entanglement-session starts users' desktop sessions (PAM,
+# logind, the desktop), as a display manager does, so it runs in the
+# display manager's domain.
+# SPDX-License-Identifier: GPL-3.0-or-later
+policy_module(entanglement, 1.0.0)

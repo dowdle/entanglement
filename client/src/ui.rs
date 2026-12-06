@@ -502,7 +502,7 @@ impl Ui {
             if !sharing {
                 v.toasts.add_toast(adw::Toast::new("The folder is no longer shared."));
             } else if !c.can_share() {
-                v.toasts.add_toast(adw::Toast::new("This server cannot take shared folders (it needs sshfs)."));
+                v.toasts.add_toast(adw::Toast::new("This server does not take shared folders (turned off, or sshfs is missing)."));
             }
         }
     }

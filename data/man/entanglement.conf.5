@@ -48,6 +48,24 @@ makes a self-signed certificate, which browsers warn about.
 Web logins go through this computer's SSH server (as
 .BR "ssh USER@localhost" ),
 so its password and two-factor settings apply; this is its port.
+.TP
+.BR clipboard " = " both
+Copy and paste between sessions and the computers people connect from:
+.B both
+ways,
+.B to-session
+(only into sessions),
+.B from-session
+(only out of them) or
+.BR off .
+The server enforces it, whatever viewer is used. Applies to sessions
+started afterwards.
+.TP
+.BR folder_sharing " = " yes
+Whether people may share a folder of their computer with their session
+(the Entanglement client's Share a Folder).
+.B no
+refuses it. Applies to sessions started afterwards.
 .SH SEE ALSO
 .BR entanglement-admin (8),
 .BR entanglement-connect (1)

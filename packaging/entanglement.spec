@@ -24,6 +24,8 @@ BuildRequires:  pkgconfig(opus)
 BuildRequires:  pkgconfig(gtk4) >= 4.16
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.5
 BuildRequires:  systemd-rpm-macros
+BuildRequires:  selinux-policy-devel
+BuildRequires:  bzip2
 
 %description
 Entanglement gives each user their own GNOME or KDE Plasma desktop session
@@ -40,9 +42,7 @@ Recommends:     openssh-server
 Recommends:     fuse-sshfs
 Recommends:     gstreamer1-plugins-bad-free
 Recommends:     gstreamer1-plugin-openh264
-Requires(post): policycoreutils
-Requires(post): policycoreutils-python-utils
-Requires(postun): policycoreutils-python-utils
+%{?selinux_requires}
 
 %description server
 The server side of Entanglement: entanglement-connect (run over SSH) starts
@@ -90,21 +90,30 @@ CFG
 %build
 export RUSTFLAGS="%{build_rustflags}"
 cargo build --release --frozen --offline
+# The SELinux module: entanglement-session labelled as a display manager.
+make -C data/selinux -f %{_datadir}/selinux/devel/Makefile entanglement.pp
+bzip2 -9 data/selinux/entanglement.pp
 
 %install
 packaging/stage.sh %{buildroot} fedora
+install -D -m 644 data/selinux/entanglement.pp.bz2 %{buildroot}%{_datadir}/selinux/packages/targeted/entanglement.pp.bz2
 
 %check
 export RUSTFLAGS="%{build_rustflags}"
 cargo test --release --frozen --offline
 
+%pre server
+%selinux_relabel_pre -s targeted
+
 %post server
-if [ -x /usr/sbin/semanage ] && /usr/sbin/selinuxenabled 2>/dev/null; then
-    # Starts user sessions, like a display manager.
-    semanage fcontext -a -t xdm_exec_t %{_libexecdir}/entanglement-session 2>/dev/null ||
-        semanage fcontext -m -t xdm_exec_t %{_libexecdir}/entanglement-session 2>/dev/null || :
-    restorecon %{_libexecdir}/entanglement-session || :
+%selinux_modules_install -s targeted %{_datadir}/selinux/packages/targeted/entanglement.pp.bz2
+# Earlier packages set the label with semanage: the module does it now.
+if [ -x /usr/sbin/semanage ] && semanage fcontext -l -C 2>/dev/null | grep -q '^%{_libexecdir}/entanglement-session '; then
+    semanage fcontext -d %{_libexecdir}/entanglement-session 2>/dev/null || :
 fi
+
+%posttrans server
+%selinux_relabel_post -s targeted
 
 %preun server
 if [ $1 -eq 0 ]; then
@@ -113,8 +122,8 @@ if [ $1 -eq 0 ]; then
 fi
 
 %postun server
-if [ $1 -eq 0 ] && [ -x /usr/sbin/semanage ] && /usr/sbin/selinuxenabled 2>/dev/null; then
-    semanage fcontext -d %{_libexecdir}/entanglement-session 2>/dev/null || :
+if [ $1 -eq 0 ]; then
+    %selinux_modules_uninstall -s targeted entanglement
 fi
 
 %post web
@@ -133,12 +142,16 @@ fi
 %{_bindir}/entanglement-connect
 %{_bindir}/entanglement-admin
 %{_libexecdir}/entanglement-session
+%{_datadir}/selinux/packages/targeted/entanglement.pp.bz2
 %{_unitdir}/entanglement-session@.service
 %config(noreplace) %{_sysconfdir}/pam.d/entanglement
 %dir %{_sysconfdir}/entanglement
 %config(noreplace) %{_sysconfdir}/entanglement/entanglement.conf
 %{_datadir}/polkit-1/rules.d/49-entanglement.rules
 %{_datadir}/applications/io.github.entanglement.Agent.desktop
+%dir %{_datadir}/gnome-shell
+%dir %{_datadir}/gnome-shell/modes
+%{_datadir}/gnome-shell/modes/entanglement.json
 %{_mandir}/man1/entanglement-connect.1*
 %{_mandir}/man5/entanglement.conf.5*
 %{_mandir}/man8/entanglement-admin.8*

@@ -47,7 +47,7 @@ take() {
 take entanglement-server usr/bin/entanglement-agent usr/bin/entanglement-connect usr/bin/entanglement-admin \
     usr/libexec/entanglement-session usr/lib/systemd/system/entanglement-session@.service \
     etc/pam.d/entanglement etc/entanglement usr/share/polkit-1 \
-    usr/share/applications/io.github.entanglement.Agent.desktop usr/lib/udev \
+    usr/share/applications/io.github.entanglement.Agent.desktop usr/share/gnome-shell usr/lib/udev \
     usr/share/man/man1/entanglement-connect.1.gz usr/share/man/man5 usr/share/man/man8
 take entanglement-web usr/libexec/entanglement-web usr/lib/systemd/system/entanglement-web.service usr/share/entanglement
 take entanglement-client usr/bin/entanglement usr/share/applications usr/share/man/man1/entanglement.1.gz

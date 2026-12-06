@@ -54,6 +54,27 @@ busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DB
 systemctl --user daemon-reload
 exec /usr/bin/startplasma-wayland"#;
 
+/// GNOME: GNOME Shell runs in Entanglement's mode (the user mode without
+/// the "screen is being shared" button, which is always there in a remote
+/// session and whose stop button would cut the user off), through a
+/// drop-in in the runtime folder, as for Plasma (GNOME 49 and newer start
+/// `org.gnome.Shell@MODE.service` with `--mode`), and GNOME_SHELL_SESSION_MODE
+/// (older ones, whose shell unit gives no mode). Without the mode file
+/// (installed by the package), the normal mode. Runs as the user.
+const GNOME: &str = r#"if [ -f /usr/share/gnome-shell/modes/entanglement.json ]; then
+    d="$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@user.service.d"
+    mkdir -p "$d" &&
+    printf '[Service]\nExecStart=\nExecStart=/usr/bin/gnome-shell --mode=entanglement\n' > "$d/entanglement.conf" &&
+    systemctl --user daemon-reload
+    export GNOME_SHELL_SESSION_MODE=entanglement
+    systemctl --user set-environment GNOME_SHELL_SESSION_MODE=entanglement
+fi
+exec /usr/bin/gnome-session"#;
+
+const GNOME_UNDO: &str = r#"rm -f "$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@user.service.d/entanglement.conf"
+systemctl --user unset-environment GNOME_SHELL_SESSION_MODE
+exec systemctl --user daemon-reload"#;
+
 /// Undoes PLASMA's changes when the session ends: the runtime folder
 /// outlives it if the user stays logged in (over SSH, or lingering), and a
 /// local Plasma login must get its keyboard and programs.
@@ -179,13 +200,17 @@ fn run(name: &str) -> Result<()> {
 
     let (w, h) = (width.to_string(), height.to_string());
     let mut desktop_proc = match desktop {
-        Desktop::Gnome => spawn_as(&user, &env, "/usr/bin/gnome-session", &[]),
+        Desktop::Gnome => spawn_as(&user, &env, "/bin/sh", &["-c", GNOME]),
         Desktop::Plasma => spawn_as(&user, &env, "/bin/sh", &["-c", PLASMA, "sh", &w, &h]),
     }
     .context("could not start the desktop")?;
     let agent_cmd = std::env::var("ENTANGLEMENT_AGENT").unwrap_or_else(|_| "/usr/bin/entanglement-agent".into());
     let size = format!("{width}x{height}");
-    let start_agent = || spawn_as(&user, &env, &agent_cmd, &["--size", &size]);
+    let mut agent_args = vec!["--size", &size, "--clipboard", &cfg.clipboard];
+    if !cfg.folder_sharing {
+        agent_args.push("--no-folder-sharing");
+    }
+    let start_agent = || spawn_as(&user, &env, &agent_cmd, &agent_args);
     let mut agent = Some(start_agent().context("could not start the agent")?);
     record.state = "running".into();
     record.write()?;
@@ -244,8 +269,9 @@ fn run(name: &str) -> Result<()> {
     // also logged in over SSH).
     stop_graphical_session(&user, &env);
     run_as(&user, &env, LAYOUT_UNDO);
-    if desktop == Desktop::Plasma {
-        run_as(&user, &env, PLASMA_UNDO);
+    match desktop {
+        Desktop::Plasma => run_as(&user, &env, PLASMA_UNDO),
+        Desktop::Gnome => run_as(&user, &env, GNOME_UNDO),
     }
     if let Some(mut a) = agent {
         signal(&a, libc::SIGTERM);

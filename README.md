@@ -122,7 +122,10 @@ whether anyone is connected), `entanglement-admin end USER` (or `end
 --all`, as root) logs users out, and `entanglement-admin config` checks the
 settings file. Settings are in `/etc/entanglement/entanglement.conf`
 (`man entanglement.conf`); sessions log to the journal (`journalctl -t
-entanglement-session`).
+entanglement-session`). There, `clipboard` limits copy and paste to one
+way (`to-session`, `from-session`) or turns it off, and `folder_sharing =
+no` refuses shared folders; the server enforces both, whatever viewer is
+used.
 
 ## Installing the server by hand
 
@@ -132,7 +135,8 @@ installs:
 | File | Purpose |
 |---|---|
 | `/usr/bin/entanglement-agent`, `/usr/bin/entanglement-connect`, `/usr/bin/entanglement-admin` | |
-| `/usr/libexec/entanglement-session` | labelled `xdm_exec_t` (SELinux), like a display manager |
+| `/usr/libexec/entanglement-session` | labelled `xdm_exec_t` (SELinux), like a display manager (the RPM's `entanglement` policy module; by hand: `semanage fcontext`) |
+| `/usr/share/gnome-shell/modes/entanglement.json` | GNOME Shell's mode in Entanglement sessions: no "screen is being shared" button |
 | `/usr/lib/systemd/system/entanglement-session@.service` | one per user's session |
 | `/etc/pam.d/entanglement` | account checks and the session; no password (SSH did that) |
 | `/usr/share/polkit-1/rules.d/49-entanglement.rules` | see below |

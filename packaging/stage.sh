@@ -33,6 +33,7 @@ install -D -m 644 data/49-entanglement.rules "$D/usr/share/polkit-1/rules.d/49-e
 # KWin lets the agent use its screen casting, input and clipboard protocols.
 install -D -m 644 data/io.github.entanglement.Agent.desktop "$D/usr/share/applications/io.github.entanglement.Agent.desktop"
 install -D -m 644 data/entanglement.conf "$D/etc/entanglement/entanglement.conf"
+install -D -m 644 data/entanglement-gnome-shell-mode.json "$D/usr/share/gnome-shell/modes/entanglement.json"
 install -D -m 644 data/man/entanglement-connect.1 "$D/usr/share/man/man1/entanglement-connect.1"
 install -D -m 644 data/man/entanglement-admin.8 "$D/usr/share/man/man8/entanglement-admin.8"
 install -D -m 644 data/man/entanglement-agent.8 "$D/usr/share/man/man8/entanglement-agent.8"

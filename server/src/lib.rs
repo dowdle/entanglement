@@ -68,6 +68,15 @@ pub fn parse_size(s: &str) -> Result<(u32, u32)> {
 // ------------------------------------------------------------ key = value files
 
 /// `key = value` lines; `#` starts a comment.
+/// yes/no, true/false, on/off, 1/0.
+pub fn parse_bool(s: &str) -> Option<bool> {
+    match s.to_ascii_lowercase().as_str() {
+        "yes" | "true" | "on" | "1" => Some(true),
+        "no" | "false" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 pub fn parse_keys(text: &str) -> BTreeMap<String, String> {
     text.lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
@@ -95,6 +104,10 @@ pub struct Config {
     pub web_key: Option<PathBuf>,
     /// The port of this computer's SSH server (web logins go through it).
     pub ssh_port: u16,
+    /// Copy and paste: "both", "to-session", "from-session" or "off".
+    pub clipboard: String,
+    /// Client computers may share folders with sessions.
+    pub folder_sharing: bool,
 }
 
 impl Default for Config {
@@ -109,6 +122,8 @@ impl Default for Config {
             web_certificate: None,
             web_key: None,
             ssh_port: 22,
+            clipboard: "both".into(),
+            folder_sharing: true,
         }
     }
 }
@@ -129,6 +144,14 @@ impl Config {
                 "web_certificate" => c.web_certificate = Some(v.into()),
                 "web_key" => c.web_key = Some(v.into()),
                 "ssh_port" => c.ssh_port = v.parse().with_context(|| format!("ssh_port = {v}"))?,
+                "clipboard" => {
+                    let v = v.to_ascii_lowercase();
+                    if !["both", "to-session", "from-session", "off"].contains(&v.as_str()) {
+                        bail!("clipboard = {v}: use both, to-session, from-session or off");
+                    }
+                    c.clipboard = v;
+                }
+                "folder_sharing" => c.folder_sharing = parse_bool(&v).with_context(|| format!("folder_sharing = {v}: use yes or no"))?,
                 _ => bail!("unknown setting {k:?}"),
             }
         }
@@ -387,6 +410,10 @@ mod tests {
         assert!(Config::parse("web_port = 70000").is_err());
         assert_eq!(Config::parse("").unwrap(), Config::default());
         assert!(Config::parse("max_session = 3").is_err());
+        let p = Config::parse("clipboard = To-Session\nfolder_sharing = no").unwrap();
+        assert_eq!((p.clipboard.as_str(), p.folder_sharing), ("to-session", false));
+        assert!(Config::parse("clipboard = out").is_err());
+        assert!(Config::parse("folder_sharing = maybe").is_err());
         assert!(Config::parse("size = 10x10").is_err());
     }
 

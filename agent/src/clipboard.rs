@@ -28,13 +28,47 @@ struct State {
     origin: Option<u64>,
 }
 
+/// Which way text may go (the server's `clipboard` setting).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Policy {
+    /// Viewers' copies go to the session.
+    pub to_session: bool,
+    /// The session's copies go to viewers.
+    pub from_session: bool,
+}
+
+impl Default for Policy {
+    fn default() -> Policy {
+        Policy { to_session: true, from_session: true }
+    }
+}
+
+impl Policy {
+    /// "both", "to-session", "from-session" or "off".
+    pub fn parse(s: &str) -> Option<Policy> {
+        let (to_session, from_session) = match s {
+            "both" => (true, true),
+            "to-session" => (true, false),
+            "from-session" => (false, true),
+            "off" => (false, false),
+            _ => return None,
+        };
+        Some(Policy { to_session, from_session })
+    }
+}
+
 #[derive(Default)]
 pub struct Clipboard {
     state: Mutex<State>,
     desktop: OnceLock<Box<dyn Desktop>>,
+    policy: Policy,
 }
 
 impl Clipboard {
+    pub fn new(policy: Policy) -> Clipboard {
+        Clipboard { policy, ..Default::default() }
+    }
+
     pub fn set_desktop(&self, d: Box<dyn Desktop>) {
         let _ = self.desktop.set(d);
     }
@@ -58,6 +92,12 @@ impl Clipboard {
     /// Viewer `viewer` copied something: it goes on the session's clipboard
     /// (and to the other viewers).
     pub fn viewer_copied(&self, viewer: u64, text: String) {
+        if !self.policy.to_session {
+            if crate::trace() {
+                eprintln!("clipboard: viewer {viewer} copied {} bytes; not taken (the server allows no copies to the session)", text.len());
+            }
+            return;
+        }
         let mut s = self.state.lock().unwrap();
         if s.text.as_deref() == Some(text.as_str()) {
             return;
@@ -79,6 +119,13 @@ impl Clipboard {
     pub fn current(&self) -> (u64, Option<Arc<str>>, Option<u64>) {
         let s = self.state.lock().unwrap();
         (s.serial, s.text.clone(), s.origin)
+    }
+
+    /// What viewers may have: nothing when the server allows no copies
+    /// out of the session (not even another viewer's text).
+    pub fn for_viewers(&self) -> (u64, Option<Arc<str>>, Option<u64>) {
+        let (serial, text, origin) = self.current();
+        (serial, text.filter(|_| self.policy.from_session), origin)
     }
 }
 
@@ -149,6 +196,23 @@ pub fn from_latin1(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn policies() {
+        assert_eq!(Policy::parse("to-session"), Some(Policy { to_session: true, from_session: false }));
+        assert_eq!(Policy::parse("sideways"), None);
+        // Only into the session: viewers' text is taken, nothing goes back.
+        let c = Clipboard::new(Policy::parse("to-session").unwrap());
+        c.viewer_copied(1, "in".into());
+        assert_eq!(c.current().1.as_deref(), Some("in"));
+        assert_eq!(c.for_viewers().1, None);
+        // Only out of it: viewers' text is not taken.
+        let c = Clipboard::new(Policy::parse("from-session").unwrap());
+        c.viewer_copied(1, "in".into());
+        assert_eq!(c.current().1, None);
+        c.session_copied("out".into());
+        assert_eq!(c.for_viewers().1.as_deref(), Some("out"));
+    }
 
     #[test]
     fn provide_round_trip() {

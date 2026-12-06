@@ -21,7 +21,19 @@ use anyhow::{Context, Result, bail};
 pub const FOLDER: &str = "Entanglement";
 
 /// Whether this computer can mount shared folders (sshfs and FUSE).
+/// The server's `folder_sharing` setting.
+static ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn allow(on: bool) {
+    ALLOWED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Folders can be shared: allowed, and sshfs is there.
 pub fn available() -> bool {
+    ALLOWED.load(std::sync::atomic::Ordering::Relaxed) && can_mount()
+}
+
+fn can_mount() -> bool {
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OK.get_or_init(|| {
         let found = |name: &str| {
@@ -76,7 +88,10 @@ impl Shares {
     }
 
     fn mount(self: &Arc<Self>, id: u8, name: &str) -> Result<PathBuf> {
-        if !available() {
+        if !ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
+            bail!("this server does not allow shared folders");
+        }
+        if !can_mount() {
             bail!("the server cannot mount folders");
         }
         let home = std::env::var_os("HOME").context("no home folder")?;

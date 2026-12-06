@@ -20,6 +20,7 @@ else
 fi
 install -m 644 data/49-entanglement.rules /usr/share/polkit-1/rules.d/
 install -m 644 data/io.github.entanglement.Agent.desktop /usr/share/applications/
+install -D -m 644 data/entanglement-gnome-shell-mode.json /usr/share/gnome-shell/modes/entanglement.json
 install -d -m 755 /etc/entanglement
 [ -e /etc/entanglement/entanglement.conf ] || install -m 644 data/entanglement.conf /etc/entanglement/
 if command -v semanage >/dev/null && selinuxenabled 2>/dev/null; then
