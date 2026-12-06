@@ -1,4 +1,4 @@
-# Entanglement
+<h1 align="center"><img src="data/logo/entanglement-wordmark-flat.png" alt="Entanglement" width="560"></h1>
 
 Remote graphical desktop sessions for Linux, entirely free software
 (GPL-3.0-or-later). Log in from another computer and get your own GNOME or
@@ -7,10 +7,12 @@ up the same session later from anywhere.
 
 Inspired by how ThinLinc works, but Wayland-native and fully open source.
 
-**Status: early.** Log in over SSH with the Linux client, get your own
-headless GNOME or KDE Plasma session, disconnect, come back to it later.
-No sound or clipboard yet.
-See [ROADMAP.md](ROADMAP.md).
+**Status: early (0.1.0), being tested.** Log in over SSH with the Linux
+client, any VNC viewer or a web browser, get your own headless GNOME or KDE
+Plasma session, disconnect, come back to it later. Sound and microphone,
+copy and paste, a shared folder and H.264 for moving pictures work; RPM
+(Fedora) and .deb (Debian) packages are built. Tested in virtual machines
+so far. See [ROADMAP.md](ROADMAP.md).
 
 ## Goals
 
