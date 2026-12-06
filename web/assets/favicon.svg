@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Entanglement logo, flat: two entangled photons (red and blue) in a
+     yin-yang-like pattern. SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="inside"><circle cx="256" cy="256" r="228"/></clipPath>
+  </defs>
+  <!-- Badge and disk -->
+  <circle cx="256" cy="256" r="252" fill="#14171c"/>
+  <circle cx="256" cy="256" r="228" fill="#dfe3e8"/>
+  <g clip-path="url(#inside)" fill="none" stroke="#14171c">
+    
+    
+    <!-- Rings -->
+    <circle cx="142" cy="256" r="58" stroke-width="20"/>
+    <circle cx="370" cy="256" r="58" stroke-width="20"/>
+  </g>
+  <path fill="#14171c" d="M 28 256 A 107 107 0 0 1 242 256 A 121 121 0 0 0 484 256 A 107 107 0 0 1 270 256 A 121 121 0 0 0 28 256 Z"/>
+  <!-- The photons -->
+  <circle cx="142" cy="256" r="34" fill="#e0261b"/>
+  <circle cx="370" cy="256" r="34" fill="#1f63e0"/>
+</svg>
