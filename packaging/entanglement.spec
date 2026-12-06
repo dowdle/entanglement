@@ -4,7 +4,7 @@
 
 Name:           entanglement
 Version:        0.1.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
 URL:            https://github.com/dowdle/entanglement
@@ -175,5 +175,11 @@ fi
 %{_mandir}/man1/entanglement.1*
 
 %changelog
+* Sun Dec 06 2026 Entanglement developers - 0.1.0-2
+- Client: no crash when the pointer's picture changes on a scaled screen.
+- Client: --h264 chooses the H.264 decoder or turns H.264 off.
+- Client and agent: fractional screen scales; the session takes the
+  client's scale (--scale, "Session scale" in the login window).
+
 * Sat Dec 05 2026 Entanglement developers - 0.1.0-1
 - First packages.

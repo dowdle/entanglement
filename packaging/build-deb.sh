@@ -19,7 +19,8 @@ set -euo pipefail
 umask 022
 cd "$(dirname "$(readlink -f "$0")")/.."
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-REV=${DEB_REVISION:-1}
+# The revision follows the RPM spec's Release (DEB_REVISION overrides it).
+REV=${DEB_REVISION:-$(sed -n 's/^Release: *\([0-9][0-9.]*\).*/\1/p' packaging/entanglement.spec)}
 ARCH=$(dpkg --print-architecture)
 OUT=$PWD/target/packages
 ROOT=$PWD/target/debroot
