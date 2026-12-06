@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="580" viewBox="0 0 1000 580" font-family="Cantarell, 'Noto Sans', 'DejaVu Sans', sans-serif">
+  <!-- Entanglement: how the pieces connect. SPDX-License-Identifier: GPL-3.0-or-later -->
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#14171c"/>
+    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1f63e0"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="580" fill="#ffffff"/>
+
+  <!-- the user's computer -->
+  <text x="40" y="44" font-size="15" font-weight="700" fill="#5b6470" letter-spacing="1.5">YOUR COMPUTER</text>
+  <rect x="30" y="96" width="206" height="84" rx="12" fill="#eef3fd" stroke="#1f63e0" stroke-width="2"/>
+  <text x="133" y="133" font-size="17" font-weight="700" text-anchor="middle" fill="#14171c">Entanglement client</text>
+  <text x="133" y="157" font-size="14" text-anchor="middle" fill="#5b6470">or another VNC viewer</text>
+  <rect x="30" y="356" width="206" height="84" rx="12" fill="#eef3fd" stroke="#1f63e0" stroke-width="2"/>
+  <text x="133" y="393" font-size="17" font-weight="700" text-anchor="middle" fill="#14171c">Web browser</text>
+  <text x="133" y="417" font-size="14" text-anchor="middle" fill="#5b6470">any operating system</text>
+
+  <!-- the server -->
+  <rect x="320" y="20" width="660" height="540" rx="18" fill="#f5f6f8" stroke="#14171c" stroke-width="2"/>
+  <text x="340" y="50" font-size="15" font-weight="700" fill="#5b6470" letter-spacing="1.5">THE SERVER</text>
+
+  <rect x="350" y="96" width="200" height="84" rx="12" fill="#ffffff" stroke="#14171c" stroke-width="1.5"/>
+  <text x="450" y="133" font-size="17" font-weight="700" text-anchor="middle" fill="#14171c">SSH server</text>
+  <text x="450" y="157" font-size="14" text-anchor="middle" fill="#5b6470">sshd: logs people in</text>
+
+  <rect x="350" y="356" width="200" height="84" rx="12" fill="#ffffff" stroke="#14171c" stroke-width="1.5"/>
+  <text x="450" y="393" font-size="17" font-weight="700" text-anchor="middle" fill="#14171c">entanglement-web</text>
+  <text x="450" y="417" font-size="14" text-anchor="middle" fill="#5b6470">optional</text>
+
+  <rect x="630" y="96" width="320" height="84" rx="12" fill="#ffffff" stroke="#14171c" stroke-width="1.5"/>
+  <text x="790" y="133" font-size="17" font-weight="700" text-anchor="middle" fill="#14171c">entanglement-connect</text>
+  <text x="790" y="157" font-size="14" text-anchor="middle" fill="#5b6470">starts the session, then relays</text>
+
+  <!-- the user's session -->
+  <rect x="610" y="250" width="360" height="290" rx="16" fill="#fdeeed" stroke="#e0261b" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="630" y="278" font-size="15" font-weight="700" fill="#14171c">The user's session</text>
+  <text x="630" y="298" font-size="13" fill="#5b6470">entanglement-session@USER (systemd)</text>
+
+  <rect x="630" y="316" width="320" height="64" rx="10" fill="#ffffff" stroke="#e0261b" stroke-width="2"/>
+  <text x="790" y="343" font-size="16" font-weight="700" text-anchor="middle" fill="#14171c">entanglement-agent</text>
+  <text x="790" y="366" font-size="13" text-anchor="middle" fill="#5b6470">VNC server: screen, input, sound, clipboard</text>
+
+  <rect x="630" y="392" width="320" height="64" rx="10" fill="#ffffff" stroke="#9aa1ab" stroke-width="1.5"/>
+  <text x="790" y="419" font-size="16" font-weight="700" text-anchor="middle" fill="#14171c">GNOME Shell or KWin</text>
+  <text x="790" y="442" font-size="13" text-anchor="middle" fill="#5b6470">headless, with a virtual monitor</text>
+
+  <rect x="630" y="468" width="320" height="56" rx="10" fill="#ffffff" stroke="#9aa1ab" stroke-width="1.5"/>
+  <text x="790" y="502" font-size="15" text-anchor="middle" fill="#14171c">PipeWire · the applications</text>
+
+  <!-- connections -->
+  <line x1="236" y1="138" x2="346" y2="138" stroke="#1f63e0" stroke-width="3" marker-end="url(#ab)"/>
+  <text x="281" y="124" font-size="13" font-weight="700" text-anchor="middle" fill="#1f63e0">SSH</text>
+  <text x="281" y="160" font-size="13" text-anchor="middle" fill="#1f63e0">port 22</text>
+
+  <line x1="236" y1="398" x2="346" y2="398" stroke="#1f63e0" stroke-width="3" marker-end="url(#ab)"/>
+  <text x="281" y="384" font-size="13" font-weight="700" text-anchor="middle" fill="#1f63e0">HTTPS</text>
+  <text x="281" y="420" font-size="13" text-anchor="middle" fill="#1f63e0">port 8443</text>
+
+  <line x1="450" y1="356" x2="450" y2="184" stroke="#14171c" stroke-width="2" marker-end="url(#a)"/>
+  <text x="462" y="262" font-size="13" fill="#14171c">ssh user@localhost</text>
+  <text x="462" y="280" font-size="13" fill="#5b6470">(checks the password)</text>
+
+  <line x1="550" y1="138" x2="626" y2="138" stroke="#14171c" stroke-width="2" marker-end="url(#a)"/>
+
+  <line x1="906" y1="180" x2="906" y2="312" stroke="#14171c" stroke-width="2" marker-end="url(#a)" marker-start="url(#a)"/>
+  <text x="894" y="214" font-size="13" text-anchor="end" fill="#14171c">private socket</text>
+  <text x="894" y="232" font-size="13" text-anchor="end" fill="#5b6470">(VNC, sound, files)</text>
+</svg>

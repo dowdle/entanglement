@@ -14,6 +14,10 @@ copy and paste, a shared folder and H.264 for moving pictures work; RPM
 (Fedora) and .deb (Debian) packages are built. Tested in virtual machines
 so far. See [ROADMAP.md](ROADMAP.md).
 
+**Using it:** the [User's Guide](docs/USERS-GUIDE.md) (also as a
+[PDF](docs/Entanglement-Users-Guide.pdf)) covers installing, firewalls,
+the client, the web access and administration.
+
 ## Goals
 
 - **Wayland only:** GNOME and KDE Plasma sessions, running headless on the
@@ -40,7 +44,7 @@ so far. See [ROADMAP.md](ROADMAP.md).
                                   │    with a virtual monitor             │
                                   │  - session agent:                     │
                                   │      screen (PipeWire) → VNC          │
-                                  │      VNC input → libei                │
+                                  │      VNC input → the compositor       │
                                   │      sound ↔ client                   │
                                   └───────────────────────────────────────┘
 ```
@@ -59,7 +63,8 @@ so far. See [ROADMAP.md](ROADMAP.md).
 - **Session agent:** runs inside each session. It gets the screen from the
   compositor as a PipeWire stream (Mutter's ScreenCast API on GNOME, KWin's
   screencast protocol on Plasma), sends it as VNC, and feeds keyboard and
-  mouse back through libei. It resizes the virtual monitor to fit the
+  mouse back through the compositor (Mutter's remote desktop interface on
+  GNOME, KWin's fake-input protocol on Plasma). It resizes the virtual monitor to fit the
   client's window, and sends the pointer's shape so viewers draw it
   without lag. It is the only part that knows GNOME from Plasma.
 - **Client:** a GTK4 login window that opens the SSH connection and shows

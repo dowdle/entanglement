@@ -1,0 +1,743 @@
+<p align="center"><img src="../data/logo/entanglement-wordmark-flat.png" alt="Entanglement" width="520"></p>
+
+# Entanglement User's Guide
+
+Version 0.1.0 · December 2026
+
+Entanglement is free software, licensed under the GNU General Public
+License, version 3 or later. Source code and packages:
+<https://github.com/dowdle/entanglement>
+
+**Contents**
+
+1. [What Entanglement is](#1-what-entanglement-is)
+2. [Main features](#2-main-features)
+3. [What you need](#3-what-you-need)
+4. [Installing](#4-installing)
+5. [Network ports and firewalls](#5-network-ports-and-firewalls)
+6. [Using the Entanglement client](#6-using-the-entanglement-client)
+7. [Using Entanglement in a web browser](#7-using-entanglement-in-a-web-browser)
+8. [Administering the server](#8-administering-the-server)
+9. [Troubleshooting](#9-troubleshooting)
+10. [How it works: a semi-technical overview](#10-how-it-works-a-semi-technical-overview)
+
+---
+
+## 1. What Entanglement is
+
+Entanglement gives each person their own **Linux desktop running on a
+server**, which they use from another computer. You log in from your
+laptop, your office computer or a web browser, and a full GNOME or KDE
+Plasma desktop appears in a window. The applications run on the server;
+your computer shows the screen and sends your keyboard and mouse.
+
+The desktop **keeps running when you disconnect**. Close the window, shut
+your laptop, or lose the network: your applications stay open on the
+server, exactly as you left them. Connect again later, from the same
+computer or a different one, and you pick up where you left off.
+
+One server can host desktops for up to about **25 people** at the same
+time, each in their own private session.
+
+Entanglement was inspired by how ThinLinc works, but it is built for
+**Wayland**, the display system that current GNOME and KDE Plasma use, and
+it is entirely free and open source. It does not invent its own login or
+encryption: everything travels through **SSH**, the standard, well-tested
+way to log in to Linux computers remotely.
+
+## 2. Main features
+
+- **Your own desktop on the server:** GNOME or KDE Plasma, running
+  without a monitor attached to the server.
+- **Sessions that survive disconnecting:** come back to the same open
+  windows from anywhere.
+- **Two ways to connect:**
+  - the **Entanglement client**, a desktop application for Linux;
+  - **any modern web browser**, with nothing to install (optional, turned
+    on by the server's administrator).
+- **The desktop fits your window:** resize the window or go full screen,
+  and the remote desktop takes the new size.
+- **Sound both ways:** what the session plays comes out of your
+  computer's speakers, and applications in the session can use your
+  microphone (only after you turn it on).
+- **Copy and paste** of text between your computer and the session.
+- **Share a folder** of your computer with the session (client only),
+  read-write or read-only.
+- **Smooth video:** while much of the screen is moving, it is sent as
+  H.264 video; when it settles, a sharp, lossless picture follows.
+- **Your keyboard layout follows you:** the session uses the same layout
+  as the computer you connect from (client only).
+- **Security from SSH:** passwords, SSH keys, two-factor codes and the
+  server's existing login rules all apply. The only network port needed is
+  SSH's.
+- **Simple administration:** one command, `entanglement-admin`, lists and
+  ends sessions and checks the settings.
+
+## 3. What you need
+
+**The server**
+
+- A Linux computer with **GNOME** or **KDE Plasma 6** installed. Packages
+  are available for **Fedora 45** and **Debian 13**.
+- An **SSH server** (OpenSSH) that the users can log in to.
+- Enough memory for the desktops: plan on roughly 1 GB per GNOME or
+  Plasma session, more for heavy applications such as web browsers.
+- For KDE Plasma older than 6.8 (Debian 13 has 6.3): a graphics card with
+  3D acceleration. Without one, use GNOME.
+
+**Each person's computer**
+
+- For the **client**: Linux with GTK 4.16 and libadwaita 1.5 or newer
+  (Fedora 41 or newer, Debian 13 or newer). Packages are available for
+  Fedora 45 and Debian 13.
+- For **web access**: any current browser (Firefox, Chrome, Edge, Safari),
+  on any operating system.
+
+## 4. Installing
+
+Download the packages from the project's **Releases** page:
+<https://github.com/dowdle/entanglement/releases>
+
+There are three packages:
+
+| Package | Install it on | What it is |
+|---|---|---|
+| `entanglement-server` | the server | sessions, `entanglement-connect`, `entanglement-admin` |
+| `entanglement-web` | the server (optional) | web access: the desktop in a browser |
+| `entanglement-client` | each person's computer | the Entanglement client application |
+
+### 4.1 Installing the server
+
+**On Fedora:**
+
+```
+sudo dnf install ./entanglement-server-0.1.0-1.fc45.x86_64.rpm
+```
+
+**On Debian:**
+
+```
+sudo apt install ./entanglement-server_0.1.0-1_amd64.deb
+```
+
+The package manager also installs what Entanglement needs, such as
+PipeWire, and suggests the rest (sshfs for shared folders, video
+encoders).
+
+**Make sure the SSH server is running.** Fedora Workstation installs it
+but does not start it:
+
+```
+sudo systemctl enable --now sshd       # Fedora
+sudo systemctl enable --now ssh        # Debian
+```
+
+Nothing else needs to be started: each person's session starts on its own
+the first time they connect.
+
+**Optional settings** are in `/etc/entanglement/entanglement.conf`: the
+default desktop for new sessions (GNOME unless you change it), the
+starting screen size, the session limit, and more. See
+[section 8.4](#84-the-settings-file).
+
+### 4.2 Installing web access (optional)
+
+On the server, after the server package:
+
+```
+sudo dnf install ./entanglement-web-0.1.0-1.fc45.x86_64.rpm     # Fedora
+sudo apt install ./entanglement-web_0.1.0-1_amd64.deb           # Debian
+```
+
+Web access is **off until you turn it on**:
+
+```
+sudo systemctl enable --now entanglement-web
+```
+
+Then open its port in the firewall (see
+[section 5](#5-network-ports-and-firewalls)).
+
+Three things to know about web access:
+
+**Logins go through the SSH server.** The web service checks a person's
+password by logging in to the server's own SSH server, as that person,
+from the server itself. So the SSH server must accept **password logins
+from the server itself** (`localhost`). Most installations do. If yours
+allows only SSH keys, you can allow passwords just for local logins by
+adding this at the end of `/etc/ssh/sshd_config` and restarting the SSH
+server:
+
+```
+Match Address 127.0.0.1,::1
+    PasswordAuthentication yes
+```
+
+Because the real SSH server does the checking, its rules apply to web
+logins too: who may log in, two-factor codes, and so on.
+
+**The certificate.** Without one configured, the service makes its own
+(self-signed) certificate, and browsers show a warning the first time.
+For a certificate browsers trust, such as one from Let's Encrypt, set
+`web_certificate` and `web_key` in `entanglement.conf` and restart
+`entanglement-web`. The comments in `entanglement-web.service` show how to
+let the service read a key that only root can read.
+
+**Protection against guessing.** After 10 failed logins from one address
+within 15 minutes, logins from that address are refused for a while.
+
+### 4.3 Installing the client
+
+On each person's computer:
+
+```
+sudo dnf install ./entanglement-client-0.1.0-1.fc45.x86_64.rpm   # Fedora
+sudo apt install ./entanglement-client_0.1.0-1_amd64.deb         # Debian
+```
+
+**Entanglement** then appears among the computer's applications.
+
+### 4.4 Checking the installation
+
+On the server:
+
+```
+sudo entanglement-admin config
+```
+
+shows the settings in effect, or explains any mistake in the settings
+file. From a person's computer, this checks the whole path without the
+client:
+
+```
+ssh alice@desktops.example.org entanglement-connect --status
+```
+
+It answers "You have no session" (or describes the running one).
+
+## 5. Network ports and firewalls
+
+Entanglement needs **very few open ports**, because everything (the
+screen, keyboard and mouse, sound, the clipboard and shared folders)
+travels inside the SSH connection.
+
+| Port | Direction | Needed for | Required? |
+|---|---|---|---|
+| **22/TCP** (SSH) | from people's computers **to the server** | the Entanglement client, other VNC viewers | yes, for the client |
+| **8443/TCP** (HTTPS) | from people's browsers **to the server** | web access | only with web access |
+
+Nothing else is needed: **no extra ports** for sound, video, the
+clipboard or shared folders, and **no connections from the server back to
+people's computers**.
+
+Notes:
+
+- If the SSH server uses another port, give it to the client as
+  `server:port` (for example `desktops.example.org:2222`), or put it in
+  `~/.ssh/config`. Tell web access about it with `ssh_port` in
+  `entanglement.conf`.
+- The web port can be changed with `web_port` in `entanglement.conf`
+  (for example to 443, if nothing else uses it).
+- Web access also logs in to the server's own SSH server, but over the
+  internal `localhost` connection, which firewalls do not block.
+
+### 5.1 The server's firewall
+
+**Fedora** uses firewalld. *Fedora Workstation's* standard firewall
+already allows SSH and all ports above 1024, so nothing needs to change.
+*Fedora Server's* allows SSH; for web access, open its port:
+
+```
+sudo firewall-cmd --permanent --add-port=8443/tcp
+sudo firewall-cmd --reload
+```
+
+If SSH is not allowed in your firewall zone:
+
+```
+sudo firewall-cmd --permanent --add-service=ssh
+sudo firewall-cmd --reload
+```
+
+**Debian** has no firewall turned on by default, so nothing needs to
+change. If you use **ufw**:
+
+```
+sudo ufw allow OpenSSH
+sudo ufw allow 8443/tcp        # only for web access
+```
+
+For other firewalls (nftables rules, a cloud provider's security groups, a
+router's port forwarding), allow incoming TCP connections to port 22, and
+to 8443 for web access.
+
+### 5.2 The client computer's firewall
+
+**No changes are needed.** The client and the browser only make outgoing
+connections, which desktop firewalls allow. Nothing listens for incoming
+connections on the client computer, not even for shared folders: the
+server reaches a shared folder through the connection the client opened.
+
+On restrictive networks (some companies, hotels, schools) outgoing
+connections may be limited. People then need outgoing access to the
+server's port 22 for the client, or to 8443 for the browser. Running web
+access on port 443 is the most likely to get through such networks.
+
+## 6. Using the Entanglement client
+
+### 6.1 Logging in
+
+Start **Entanglement** from your applications. The login window opens:
+
+<p align="center"><img src="images/client-login.png" alt="The Entanglement client's login window" width="380"></p>
+
+| Field | What to enter |
+|---|---|
+| **Server** | the server's name, such as `desktops.example.org` (add `:port` if its SSH server uses another port) |
+| **User name** | your user name on the server |
+| **Desktop** | for a **new** session: GNOME, KDE Plasma, or the server's default. A running session keeps its desktop. |
+| **Screen** | **Window** (a large window) or **Full screen**, sized to the screen the window is on |
+| **Menu key** | the key that opens the client's menu (F8 unless you change it) |
+
+Click **Connect**. The client remembers these choices for next time.
+
+**The first time you connect to a server**, the client shows the
+server's identity (its key fingerprint) and asks whether to trust it:
+
+<p align="center"><img src="images/client-host-key.png" alt="The client asking whether to trust a new server" width="380"></p>
+
+This protects you from connecting to an impostor. If you can, compare the
+fingerprint with the one your administrator gives you, then click **Trust
+and connect**. It is remembered, so you are only asked again if the
+server's identity changes (which you should report to your
+administrator).
+
+Then the client asks for **your password** on the server:
+
+<p align="center"><img src="images/client-password.png" alt="The client asking for the password" width="380"></p>
+
+If the server asks for more, such as a one-time code, the client shows
+that question too.
+
+> **Tip:** the client uses your computer's normal SSH settings. If you
+> already log in to the server with an **SSH key** (or have one loaded in
+> an SSH agent), the client uses it, and no password is asked. Settings
+> in `~/.ssh/config` (such as another port or user name for the server)
+> apply as well.
+
+### 6.2 Your desktop
+
+A few seconds later your desktop appears. The first connection starts it
+(this takes a few seconds); later connections return to it at once.
+
+![The client showing a GNOME desktop on the server](images/client-session.jpg)
+
+- **The desktop follows the window.** Resize or maximize the window, and
+  the remote desktop takes the new size, just like a local one.
+- **Full screen:** the button next to the menu button in the title bar,
+  or **Full Screen** in the menu. In full screen, the desktop's own
+  shortcuts (the Super key, Alt+Tab) go to the remote desktop. To leave
+  full screen, rest the pointer at the top edge of the screen: the title
+  bar comes back with the menu and a button to leave full screen.
+- **High-resolution screens** get a desktop with the screen's full
+  sharpness.
+
+### 6.3 The menu
+
+Press **F8** (or the menu key you chose), or click the **☰** button in
+the title bar:
+
+![The client's menu](images/client-menu.jpg)
+
+| Menu item | What it does |
+|---|---|
+| **Full Screen** | switches between a window and full screen |
+| **Resize Session with Window** | on: the desktop takes the window's size. Off: the desktop keeps its size and the picture is scaled down to fit. |
+| **Play Sound** | plays the session's sound on this computer (on by default) |
+| **Use Microphone** | lets applications in the session use this computer's microphone (off by default) |
+| **Share Clipboard** | copy and paste between this computer and the session (on by default) |
+| **Send F8** | sends the menu key itself to the session |
+| **Share a Folder…** | shares a folder of this computer with the session |
+| **Stop Sharing the Folder** | stops sharing it |
+| **Read-Only** | the session can read the shared folder but not change it |
+| **Disconnect** | closes the connection; **your session keeps running** |
+| **Log Out of the Session…** | ends the session: its applications are closed, and unsaved work is lost |
+
+If F8 is needed by something else, for example when you run the client
+inside another remote desktop that uses F8 itself, choose another menu key
+in the login window: F9 to F12, Pause, or None.
+
+### 6.4 Sound and microphone
+
+Each session has its own "Entanglement" speakers and microphone, which the
+session uses automatically.
+
+- **Sound** from the session plays on your computer while **Play Sound**
+  is on.
+- **Your microphone** is used only after you turn on **Use Microphone**,
+  and only while an application in the session is actually recording.
+  The client remembers your choice.
+
+Sound is compressed (Opus) to use little network capacity.
+
+### 6.5 Copy and paste
+
+Text copied on your computer can be pasted in the session, and text copied
+in the session can be pasted on your computer. What you copy on your
+computer is passed to the session when the Entanglement window is active
+(or becomes active). Turn **Share Clipboard** off in the menu to keep the
+two apart. Your administrator may limit copying to one direction, or turn
+it off.
+
+### 6.6 Sharing a folder
+
+**Share a Folder…** lets you pick a folder on your computer. It appears in
+the session as **`~/Entanglement/`*folder name***, and applications there
+can open and save files in it directly.
+
+- The folder stays shared in later connections too, until you choose
+  **Stop Sharing the Folder**.
+- With **Read-Only** on, the session can read the folder but cannot
+  change, add or delete anything.
+- The session can reach **only that folder**, nothing else on your
+  computer.
+- The folder is available only while you are connected.
+
+Your administrator may turn folder sharing off.
+
+### 6.7 Disconnecting and logging out
+
+- **Disconnect** (or closing the window) leaves your desktop running on
+  the server. Connect again, from any computer, to continue.
+- **Log Out of the Session…** ends your desktop, like logging out of a
+  computer. Save your work first.
+- You can also log out from inside the desktop itself, as usual.
+
+Your administrator may set sessions to end after a period with nobody
+connected.
+
+### 6.8 Starting the client from a terminal
+
+```
+entanglement alice@desktops.example.org
+```
+
+connects at once, skipping the login window. `--menu-key F9` chooses
+another menu key.
+
+### 6.9 Other VNC viewers
+
+Entanglement desktops speak the standard VNC protocol, so other VNC
+viewers (TigerVNC, for example) can connect too, through SSH. On your
+computer:
+
+```
+socat TCP-LISTEN:5900,bind=127.0.0.1 EXEC:"ssh alice@desktops.example.org entanglement-connect"
+vncviewer localhost::5900
+```
+
+The connection is still encrypted by SSH. Sound comes uncompressed, and
+folder sharing and keyboard-layout following are available only in the
+Entanglement client. With other viewers, the session's keyboard layout
+should match your keyboard.
+
+## 7. Using Entanglement in a web browser
+
+If your administrator has turned on web access, go to:
+
+**`https://desktops.example.org:8443/`** (with your server's name)
+
+If the server uses its own certificate, the browser warns the first time
+that the connection is "not private". Ask your administrator whether that
+is expected before continuing.
+
+<p align="center"><img src="images/web-login.png" alt="The web login page" width="620"></p>
+
+Enter your **user name** and **password** on the server, choose a
+**desktop** for a new session if you like, and click **Connect**. If the
+server asks for more, such as a one-time code, the page asks for it next.
+
+Your desktop appears in the browser tab. It is **the same session** the
+client uses: a desktop you left open in the client is waiting for you
+here, and the other way around.
+
+![A desktop session in a web browser](images/web-session.jpg)
+
+The desktop follows the size of the browser window.
+
+### 7.1 The web menu
+
+The small tab at the **top center** of the page opens the menu:
+
+![The web page's menu](images/web-menu.jpg)
+
+| Menu item | What it does |
+|---|---|
+| **Full Screen** | uses the whole screen for the desktop |
+| **Play Sound** | plays the session's sound in the browser (on by default) |
+| **Use Microphone** | lets applications in the session use the browser's microphone. The browser asks your permission first; 🎙 on the menu tab shows when it is in use. |
+| **Send Ctrl+Alt+Del** | sends that key combination, which the browser or your computer would otherwise catch |
+| **Clipboard** | a box showing text copied in the session; text typed or pasted here goes to the session with **Send to the Session's Clipboard** |
+| **Disconnect** | closes the connection; your session keeps running |
+| **Log Out of the Session…** | ends the session (unsaved work is lost) |
+
+### 7.2 Copy and paste in the browser
+
+- Text copied **in the session** goes to your computer's clipboard.
+- Text copied **on your computer** goes to the session when you return to
+  the browser tab, in Chrome, Edge and other Chromium-based browsers
+  (they ask permission once). In other browsers, paste it into the menu's
+  **Clipboard** box and click **Send to the Session's Clipboard**.
+
+### 7.3 What the browser cannot do
+
+Folder sharing is available only in the Entanglement client. The
+browser's own shortcuts (such as Ctrl+W) may go to the browser rather than
+the session; full screen helps with some of them.
+
+## 8. Administering the server
+
+### 8.1 The `entanglement-admin` command
+
+`entanglement-admin` lists the sessions, ends them, and checks the
+settings. Anyone can list sessions; ending other people's sessions and
+seeing who is connected require root (use `sudo`).
+
+**Listing sessions:**
+
+```
+$ sudo entanglement-admin
+USER   DESKTOP     SIZE      STATE    STARTED           CONNECTED
+alice  GNOME       1440x848  running  2026-12-06 12:49  2 viewers
+bob    KDE Plasma  1600x900  running  2026-12-06 12:55  no, since 2026-12-06 12:55
+2 of at most 25 sessions.
+```
+
+| Column | Meaning |
+|---|---|
+| **USER** | whose session it is |
+| **DESKTOP** | GNOME or KDE Plasma |
+| **SIZE** | the desktop's current screen size |
+| **STATE** | `starting`, `running` or `ending` |
+| **STARTED** | when the session began |
+| **CONNECTED** | how many viewers are connected, or since when nobody has been (root only: others see `?`) |
+
+A browser with sound on counts as two viewers, because the sound has its
+own connection.
+
+**Ending sessions:**
+
+```
+sudo entanglement-admin end bob          # log bob out
+sudo entanglement-admin end alice bob    # several people
+sudo entanglement-admin end --all        # everyone (before maintenance, say)
+```
+
+This logs people out as if they had done it themselves: **their
+applications are closed and unsaved work is lost**, so warn them first.
+Without `sudo`, people can end only their own session.
+
+**Checking the settings:**
+
+```
+$ sudo entanglement-admin config
+max_sessions = 25
+disconnected_timeout = 0
+desktop = gnome
+size = 1280x800
+web_address = ::
+web_port = 8443
+web_certificate = (self-signed)
+web_key = (self-signed)
+ssh_port = 22
+clipboard = both
+folder_sharing = yes
+```
+
+If the settings file has a mistake, it says what and where, and exits
+with status 1. The server then uses the defaults until the file is fixed.
+
+### 8.2 What people can do themselves
+
+Over SSH, without the client:
+
+```
+ssh alice@desktops.example.org entanglement-connect --status   # show my session
+ssh alice@desktops.example.org entanglement-connect --end      # log out of it
+```
+
+### 8.3 Logs
+
+```
+journalctl -t entanglement-session      # sessions, the agent and the desktops
+journalctl -u entanglement-web          # web logins
+```
+
+### 8.4 The settings file
+
+`/etc/entanglement/entanglement.conf` holds lines of the form
+`name = value`; `#` starts a comment. Settings left out have the defaults
+shown. Changes apply to sessions started afterwards; after changing a web
+setting, restart web access (`sudo systemctl restart entanglement-web`).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `max_sessions` | `25` | the most sessions at the same time |
+| `disconnected_timeout` | `0` | end a session after this many minutes with nobody connected (`0`: never) |
+| `desktop` | `gnome` | the desktop of new sessions unless people choose: `gnome` or `plasma` |
+| `size` | `1280x800` | the starting screen size of new sessions (the client and browser then resize them) |
+| `clipboard` | `both` | copy and paste: `both`, `to-session` (only into sessions), `from-session` (only out of them) or `off` |
+| `folder_sharing` | `yes` | whether people may share folders with their sessions |
+| `web_address` | `::` | the address web access listens on (`::` means all) |
+| `web_port` | `8443` | web access's port |
+| `web_certificate`, `web_key` | (none: self-signed) | web access's certificate and key, as PEM files |
+| `ssh_port` | `22` | the port of this server's SSH server, used by web logins |
+
+The server enforces `clipboard` and `folder_sharing`, whatever program
+people connect with.
+
+### 8.5 Good to know
+
+- **One session per person.** GNOME and KDE Plasma do not allow the same
+  person two desktop sessions at once, so a person has one desktop: GNOME
+  *or* Plasma.
+- **No administrator pop-ups in remote sessions.** Entanglement's polkit
+  rules quietly refuse firmware updates, software sources, network
+  settings and power actions (shut down, restart) to everyone who is not
+  sitting at the server itself. Remote users are never asked for an
+  administrator password; administrators use `sudo` over SSH for those
+  tasks.
+- **Removing the server package logs everyone out.**
+- **On Debian**, the server package lets all users use the graphics
+  card's render devices (newer systemd versions do this by default),
+  which remote sessions need. The README explains how to undo this.
+
+## 9. Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| The client cannot connect | Can you `ssh user@server` from a terminal? If not, check that the SSH server runs and that port 22 is open (section 5). |
+| "Unknown server" appears again for a known server | The server's identity changed: ask your administrator before trusting it. |
+| The browser cannot reach the page | Is web access on (`systemctl status entanglement-web`) and is port 8443 open in the server's firewall? |
+| Web login fails, but SSH works | The SSH server must accept passwords from `localhost` (section 4.2). See `journalctl -u entanglement-web`. |
+| The browser warns about the certificate | Expected with the self-signed certificate; configure a real one (section 4.2). |
+| KDE Plasma sessions fail on Debian 13 | Plasma 6.3 needs a graphics card with 3D acceleration on the server; use GNOME there. |
+| No sound in the client | The client plays sound with `pw-cat` (package `pipewire-utils` on Fedora, `pipewire-bin` on Debian). Check **Play Sound** in the menu. |
+| Typed characters come out wrong | With the client, the layout follows yours (GTK 4.18 or newer). With other viewers, set the session's keyboard layout to match your keyboard. |
+| "The server is full" | The server runs `max_sessions` sessions already; see `sudo entanglement-admin`. |
+| A session is stuck | `sudo entanglement-admin end USER`, then connect again. |
+
+## 10. How it works: a semi-technical overview
+
+### 10.1 The pieces
+
+![How the pieces of Entanglement connect](images/architecture.png)
+
+Entanglement is made of a few small programs, written in Rust:
+
+- **`entanglement-session`**: one per person, run by a systemd service
+  (`entanglement-session@USER.service`). It opens a real login session
+  for the person (through PAM and systemd-logind, like a login screen
+  would), starts GNOME Shell or KWin **headless**, with a virtual monitor
+  instead of a real one, and starts the agent inside it. It restarts the
+  agent if it stops, and closes everything when the person logs out.
+- **`entanglement-agent`**: the VNC server inside each session, and the
+  only part that knows GNOME from Plasma. It reads the screen, injects
+  keyboard and mouse input, resizes the virtual monitor, and handles
+  sound, the clipboard, shared folders and the keyboard layout. It listens
+  only on a private socket in the person's own runtime directory
+  (`/run/user/UID/entanglement/vnc.sock`), never on the network.
+- **`entanglement-connect`**: what a client runs on the server, over SSH.
+  It starts the person's session if it is not running, waits for it, and
+  then simply passes bytes between the SSH connection and the agent's
+  socket.
+- **`entanglement-admin`**: the administration command.
+- **`entanglement-web`** (optional): the web server for browser access.
+- **The client**: a GTK 4 application that opens the SSH connection and
+  shows the desktop.
+
+### 10.2 What happens when you connect
+
+1. The client runs your system's `ssh` command:
+   `ssh user@server entanglement-connect`. SSH does all the
+   authentication (password, key, two-factor) and the encryption, so
+   Entanglement adds no new login system to trust.
+2. On the server, `entanglement-connect` checks whether your session
+   exists. If not, it asks systemd to start
+   `entanglement-session@you.service`. Polkit rules let people start and
+   stop their own session unit, and no one else's.
+3. The session starts the desktop and the agent, and
+   `entanglement-connect` joins the SSH connection to the agent's socket.
+4. From then on, the client and the agent talk the **VNC protocol (RFB)**
+   through SSH: the agent sends screen updates, the client sends keyboard
+   and mouse events.
+5. When you disconnect, only the connection ends; the systemd service
+   keeps the session running, independent of SSH.
+
+### 10.3 Inside the agent
+
+- **Screen:** the desktop's compositor sends the screen as a **PipeWire**
+  stream: Mutter's remote desktop and screen cast interfaces (D-Bus) on
+  GNOME, KWin's screen cast protocol on Plasma. The agent compares each
+  frame with the last one and sends only the changed areas.
+- **Encoding:** still pictures are compressed **losslessly** (ZRLE). When
+  much of the screen keeps changing (video, scrolling, a window being
+  dragged) and both sides can, the agent switches to **H.264** video
+  using GStreamer (hardware VA-API or NVIDIA encoders when available,
+  otherwise x264 or OpenH264), and sends a lossless picture again a moment
+  after the movement stops.
+- **Input:** keyboard and mouse events go to the compositor through
+  Mutter's remote desktop interface on GNOME, and KWin's fake-input
+  protocol on Plasma.
+- **Pointer:** the agent sends the pointer's shape separately, so the
+  client draws the pointer locally and it moves without delay.
+- **Resizing:** when the client's window changes size, the agent changes
+  the size of the virtual monitor.
+- **Extras in the same stream:** sound (Opus-compressed, both ways),
+  clipboard text, the keyboard layout and shared folders travel as
+  extension messages inside the same VNC connection, so they need no
+  extra ports. Standard VNC viewers simply do not ask for them.
+
+### 10.4 Sound
+
+Each session's PipeWire has virtual "Entanglement" speakers and
+microphone. The agent records the speakers, compresses the sound with
+Opus (about 130 kbit/s) and sends it to the client, which plays it with
+PipeWire's `pw-cat`. The microphone works the other way (about 32 kbit/s),
+and only when the person has allowed it and an application is recording.
+
+### 10.5 Shared folders
+
+The client serves the chosen folder with OpenSSH's own `sftp-server`,
+locked in a **bubblewrap** sandbox that contains only that folder (and
+read-only system programs), and sends the file-transfer conversation
+inside the existing connection. In the session, the agent mounts it with
+**sshfs** at `~/Entanglement/NAME`. Because the sandbox holds only the
+shared folder, the server cannot reach any other file on the client
+computer, and no connection from the server to the client is ever opened.
+
+### 10.6 Web access
+
+`entanglement-web` runs as an unprivileged, dynamically created system
+user. It serves the login page and **noVNC**, a VNC viewer written in
+JavaScript, over HTTPS. When someone logs in, it runs
+`ssh USER@localhost entanglement-connect` with the password they typed,
+so the server's SSH rules decide who gets in, exactly as for the client.
+The VNC stream then flows between the browser (a secure WebSocket) and
+that SSH connection. Sound uses a second connection over the same SSH
+login, and browsers decode H.264 video and Opus sound with their built-in
+WebCodecs support.
+
+### 10.7 Security in brief
+
+- **One way in:** SSH. Entanglement opens no network ports of its own,
+  apart from optional web access.
+- **Separation between people:** each session runs as its own user, and
+  its agent's socket lives in that user's private runtime directory.
+- **No administrator prompts** in remote sessions, thanks to the polkit
+  rules (section 8.5).
+- **Server-side policy:** clipboard and folder-sharing limits are
+  enforced by the agent, not by the client, so they cannot be bypassed
+  with another viewer.
+- **SELinux** (Fedora): the session program is labeled like a display
+  manager, so it may start login sessions.
