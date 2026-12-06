@@ -868,7 +868,7 @@ impl Ui {
 /// The About dialog: the logo (the app icon), version and licence.
 fn show_about(parent: &impl IsA<gtk::Widget>) {
     let about = adw::AboutDialog::builder()
-        .application_icon("io.github.entanglement.Client")
+        .application_icon("io.github.dowdle.Entanglement")
         .application_name("Entanglement")
         .version(env!("CARGO_PKG_VERSION"))
         .comments("Your own GNOME or KDE Plasma desktop on a server, over SSH: disconnect, and pick up the same session later from anywhere.")
@@ -882,7 +882,7 @@ fn show_about(parent: &impl IsA<gtk::Widget>) {
 /// else the copy built in (running from the source tree; a PNG at twice the
 /// size, since GTK itself reads no SVG).
 fn logo() -> gtk::Image {
-    const NAME: &str = "io.github.entanglement.Client";
+    const NAME: &str = "io.github.dowdle.Entanglement";
     let themed = gdk::Display::default().is_some_and(|d| gtk::IconTheme::for_display(&d).has_icon(NAME));
     // Decoration: the title below it says the name.
     let b = gtk::Image::builder().pixel_size(72).accessible_role(gtk::AccessibleRole::Presentation);

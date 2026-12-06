@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <component type="desktop-application">
-  <id>io.github.entanglement.Client</id>
+  <id>io.github.dowdle.Entanglement</id>
   <metadata_license>FSFAP</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>Entanglement</name>
   <summary>Your desktop on a server, over SSH</summary>
-  <developer id="io.github.entanglement">
+  <developer id="io.github.dowdle">
     <name>The Entanglement developers</name>
   </developer>
   <description>
@@ -26,7 +26,10 @@
       The server needs Entanglement's server package.
     </p>
   </description>
-  <launchable type="desktop-id">io.github.entanglement.Client.desktop</launchable>
+  <url type="homepage">https://github.com/dowdle/entanglement</url>
+  <url type="bugtracker">https://github.com/dowdle/entanglement/issues</url>
+  <url type="vcs-browser">https://github.com/dowdle/entanglement</url>
+  <launchable type="desktop-id">io.github.dowdle.Entanglement.desktop</launchable>
   <categories>
     <category>Network</category>
     <category>RemoteAccess</category>

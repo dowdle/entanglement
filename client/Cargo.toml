@@ -4,6 +4,7 @@ description = "Entanglement's desktop client: log in, then see and use the remot
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "entanglement"

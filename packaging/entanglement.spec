@@ -7,6 +7,7 @@ Version:        0.1.0
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
+URL:            https://github.com/dowdle/entanglement
 Source0:        %{name}-%{version}.tar.gz
 Source1:        %{name}-%{version}-vendor.tar.gz
 
@@ -150,8 +151,8 @@ fi
 %dir %{_sysconfdir}/entanglement
 %config(noreplace) %{_sysconfdir}/entanglement/entanglement.conf
 %{_datadir}/polkit-1/rules.d/49-entanglement.rules
-%{_datadir}/applications/io.github.entanglement.Agent.desktop
-%{_datadir}/icons/hicolor/scalable/apps/io.github.entanglement.Agent.svg
+%{_datadir}/applications/io.github.dowdle.Entanglement.Agent.desktop
+%{_datadir}/icons/hicolor/scalable/apps/io.github.dowdle.Entanglement.Agent.svg
 %dir %{_datadir}/gnome-shell
 %dir %{_datadir}/gnome-shell/modes
 %{_datadir}/gnome-shell/modes/entanglement.json
@@ -168,9 +169,9 @@ fi
 %files client
 %license LICENSE
 %{_bindir}/entanglement
-%{_datadir}/applications/io.github.entanglement.Client.desktop
-%{_datadir}/icons/hicolor/scalable/apps/io.github.entanglement.Client.svg
-%{_metainfodir}/io.github.entanglement.Client.metainfo.xml
+%{_datadir}/applications/io.github.dowdle.Entanglement.desktop
+%{_datadir}/icons/hicolor/scalable/apps/io.github.dowdle.Entanglement.svg
+%{_metainfodir}/io.github.dowdle.Entanglement.metainfo.xml
 %{_mandir}/man1/entanglement.1*
 
 %changelog

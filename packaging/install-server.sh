@@ -19,8 +19,8 @@ else
     echo "warning: no /etc/pam.d/system-auth: write /etc/pam.d/entanglement for this system by hand" >&2
 fi
 install -m 644 data/49-entanglement.rules /usr/share/polkit-1/rules.d/
-install -m 644 data/io.github.entanglement.Agent.desktop /usr/share/applications/
-install -D -m 644 data/icons/io.github.entanglement.Agent.svg /usr/share/icons/hicolor/scalable/apps/io.github.entanglement.Agent.svg
+install -m 644 data/io.github.dowdle.Entanglement.Agent.desktop /usr/share/applications/
+install -D -m 644 data/icons/io.github.dowdle.Entanglement.Agent.svg /usr/share/icons/hicolor/scalable/apps/io.github.dowdle.Entanglement.Agent.svg
 install -D -m 644 data/entanglement-gnome-shell-mode.json /usr/share/gnome-shell/modes/entanglement.json
 install -d -m 755 /etc/entanglement
 [ -e /etc/entanglement/entanglement.conf ] || install -m 644 data/entanglement.conf /etc/entanglement/

@@ -153,7 +153,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     brings back the title bar over the picture, with a solid background;
     it stays while its menu is open and hides when the pointer moves
     away. Tested nested in Plasma with F9.
-  - `data/io.github.entanglement.Client.desktop`,
+  - `data/io.github.dowdle.Entanglement.desktop`,
     `packaging/install-client.sh`.
   - Tested in the VM, running in bob's Plasma session (Wayland) and
     connecting to alice's GNOME session: unknown host key (trust and
@@ -401,7 +401,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     Fedora's Rust flags (debuginfo packages); SELinux label for
     entanglement-session in %post (removed on erase); uninstalling the
     server stops all sessions; web access off until enabled. rpmlint: only
-    spelling false positives and no URL. Tested in the VM: install over
+    spelling false positives. Tested in the VM: install over
     the hand install, TigerVNC and web sessions, removal and reinstall.
   - .deb (`build-deb.sh`, run on Debian/Ubuntu): binary packages made with
     dpkg-deb, library dependencies from dpkg-shlibdeps, conffiles,
@@ -416,7 +416,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     - KWin 6.3 gives its screen casting, fake input and clipboard
       protocols only to programs whose desktop file lists them
       (`X-KDE-Wayland-Interfaces`): the server now installs a hidden
-      `io.github.entanglement.Agent.desktop` (harmless where KWin does not
+      `io.github.dowdle.Entanglement.Agent.desktop` (harmless where KWin does not
       check).
     - Debian 13's render nodes are 0660 (group render, plus the console
       user): KWin in a remote session got no OpenGL. The .deb adds a udev
@@ -436,7 +436,10 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
       client (H.264 with avdec_h264), web access with noVNC 1.6's own
       H.264 decoder and Opus sound, the clipboard both ways on Plasma 6.3
       (and still on Fedora's 6.8).
-  - Later: a project URL for the packages; Ubuntu.
+  - Project URL (https://github.com/dowdle/entanglement) in the packages and the AppStream file;
+    application IDs io.github.dowdle.Entanglement (client) and
+    io.github.dowdle.Entanglement.Agent, after the GitHub account.
+  - Later: Ubuntu.
   - Later: Enterprise Linux 10 packages (Red Hat Enterprise Linux 10 and
     its rebuilds: AlmaLinux, Rocky Linux, CentOS Stream 10). Start from
     the Fedora spec; to check on a test VM: whether EL10's Rust

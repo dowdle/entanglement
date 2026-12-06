@@ -47,7 +47,7 @@ take() {
 take entanglement-server usr/bin/entanglement-agent usr/bin/entanglement-connect usr/bin/entanglement-admin \
     usr/libexec/entanglement-session usr/lib/systemd/system/entanglement-session@.service \
     etc/pam.d/entanglement etc/entanglement usr/share/polkit-1 \
-    usr/share/applications/io.github.entanglement.Agent.desktop usr/share/icons/hicolor/scalable/apps/io.github.entanglement.Agent.svg \
+    usr/share/applications/io.github.dowdle.Entanglement.Agent.desktop usr/share/icons/hicolor/scalable/apps/io.github.dowdle.Entanglement.Agent.svg \
     usr/share/gnome-shell usr/lib/udev \
     usr/share/man/man1/entanglement-connect.1.gz usr/share/man/man5 usr/share/man/man8
 take entanglement-web usr/libexec/entanglement-web usr/lib/systemd/system/entanglement-web.service usr/share/entanglement
@@ -90,6 +90,7 @@ control() {
         [ -z "$recommends" ] || echo "Recommends: $recommends"
         echo "Section: net"
         echo "Priority: optional"
+        echo "Homepage: https://github.com/dowdle/entanglement"
         echo "Description: $summary"
         echo "$description" | fold -s -w 72 | sed 's/ *$//; s/^/ /'
     } > "$dir/DEBIAN/control"

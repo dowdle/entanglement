@@ -3,7 +3,7 @@ Type=Application
 Name=Entanglement Agent
 Comment=Screen, keyboard, pointer and clipboard of Entanglement remote desktop sessions
 Exec=/usr/bin/entanglement-agent
-Icon=io.github.entanglement.Agent
+Icon=io.github.dowdle.Entanglement.Agent
 NoDisplay=true
 # KWin lets only programs listed this way use its screen casting, input and
 # clipboard protocols (Plasma 6.3, for one).
