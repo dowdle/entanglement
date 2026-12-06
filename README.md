@@ -114,7 +114,7 @@ GNOME and Plasma). With **Resize Session with Window** turned off in the
 menu, the picture is scaled down to fit instead.
 
 In the window, **F8** opens the menu: full screen, resizing the session
-with the window, send F8, disconnect
+with the window, sound, microphone, send F8, disconnect
 (the session goes on), log out of the session. Full screen, the desktop's
 own shortcuts (Super, Alt+Tab) go to the remote desktop, and resting the
 pointer at the top edge brings back the title bar with the menu and "leave
@@ -122,6 +122,14 @@ full screen". When F8 is taken (inside a ThinLinc or another VNC session,
 whose own menu is on F8), pick another menu key in the login window or
 with `--menu-key F9` (F8–F12, Pause or None). `ENTANGLEMENT_TRACE=1` makes
 the client log pointer positions and size requests.
+
+Sound travels in the same SSH connection. Each session has its own
+"Entanglement" speakers and microphone (made its defaults): what the
+session plays comes out of the client computer (**Play Sound**, on unless
+turned off), and while an application in the session records, the client's
+microphone is recorded and sent, but only after **Use Microphone** has
+been turned on in the menu. The client plays and records with `pw-cat`
+(`pipewire-utils` on Fedora, `pipewire-bin` on Debian/Ubuntu).
 
 Without the client, any VNC viewer works through socat:
 

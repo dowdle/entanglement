@@ -206,12 +206,43 @@ pub struct Connection {
     closing: Arc<AtomicBool>,
     /// The server can change the screen size (ExtendedDesktopSize).
     resizable: Arc<AtomicBool>,
+    /// The sound is wanted, and the server can send it.
+    sound: Arc<SoundState>,
     askpass: AskpassServer,
+}
+
+#[derive(Default)]
+struct SoundState {
+    wanted: AtomicBool,
+    offered: AtomicBool,
+    /// The user lets the session use the microphone.
+    mic_allowed: AtomicBool,
+    /// The session asks for it (an application records).
+    mic_asked: AtomicBool,
+    recorder: Mutex<crate::audio::Recorder>,
+    /// How the recording shows in the desktop's sound settings.
+    mic_name: String,
+}
+
+impl SoundState {
+    /// Records while the session asks and the user allows it.
+    fn update_mic(&self, out: &mpsc::Sender<Vec<u8>>) {
+        let on = self.mic_allowed.load(Ordering::Relaxed) && self.mic_asked.load(Ordering::Relaxed);
+        let mut r = self.recorder.lock().unwrap();
+        if on && !r.recording() {
+            let out = out.clone();
+            r.start(&self.mic_name, move |piece| out.send(rfb::mic_data(piece)).is_ok());
+        } else if !on {
+            r.stop();
+        }
+    }
 }
 
 impl Connection {
     /// Runs `entanglement-connect ARGS` on the server and speaks VNC to it.
-    pub fn start(target: Target, args: &[String], tx: async_channel::Sender<Event>) -> Result<Connection> {
+    /// `sound`: play the session's sound; `mic`: let it use the
+    /// microphone.
+    pub fn start(target: Target, args: &[String], sound: bool, mic: bool, tx: async_channel::Sender<Event>) -> Result<Connection> {
         let askpass = AskpassServer::start(tx.clone())?;
         let mut remote = vec!["entanglement-connect".to_string()];
         remote.extend(args.iter().cloned());
@@ -248,12 +279,23 @@ impl Connection {
         let pending = Arc::new(AtomicBool::new(false));
         let closing = Arc::new(AtomicBool::new(false));
         let resizable = Arc::new(AtomicBool::new(false));
+        let sound_state = Arc::new(SoundState {
+            wanted: AtomicBool::new(sound),
+            mic_allowed: AtomicBool::new(mic),
+            mic_name: format!("Microphone for {}", target.server),
+            ..Default::default()
+        });
         {
-            let (fb, pending, closing, out, child, resizable) =
-                (fb.clone(), pending.clone(), closing.clone(), out.clone(), child.clone(), resizable.clone());
+            let (fb, pending, closing, out, child, resizable, sound) =
+                (fb.clone(), pending.clone(), closing.clone(), out.clone(), child.clone(), resizable.clone(), sound_state.clone());
+            let name = format!("Sound from {}", target.server);
             std::thread::spawn(move || {
                 let mut ready = false;
-                let result = reader(stdout, &out, &fb, &pending, &resizable, &tx, &mut ready);
+                let mut player = crate::audio::Player::new(&name);
+                let shared = Shared { out: &out, fb: &fb, pending: &pending, resizable: &resizable, sound: &sound, tx: &tx };
+                let result = reader(stdout, shared, &mut player, &mut ready);
+                player.end();
+                sound.recorder.lock().unwrap().stop();
                 let _ = child.lock().unwrap().wait();
                 // stderr's last lines arrive just after stdout closes.
                 std::thread::sleep(Duration::from_millis(200));
@@ -272,7 +314,7 @@ impl Connection {
                 let _ = tx.send_blocking(Event::Closed(reason));
             });
         }
-        Ok(Connection { target, child, out, fb, pending, closing, resizable, askpass })
+        Ok(Connection { target, child, out, fb, pending, closing, resizable, sound: sound_state, askpass })
     }
 
     pub fn key(&self, keysym: u32, down: bool) {
@@ -281,6 +323,20 @@ impl Connection {
 
     pub fn pointer(&self, mask: u8, x: u16, y: u16) {
         let _ = self.out.send(rfb::pointer_event(mask, x, y));
+    }
+
+    /// Plays the session's sound or not.
+    pub fn set_sound(&self, on: bool) {
+        self.sound.wanted.store(on, Ordering::Relaxed);
+        if self.sound.offered.load(Ordering::Relaxed) {
+            let _ = self.out.send(rfb::sound_on(on));
+        }
+    }
+
+    /// Lets the session use the microphone (when it asks) or not.
+    pub fn set_mic(&self, on: bool) {
+        self.sound.mic_allowed.store(on, Ordering::Relaxed);
+        self.sound.update_mic(&self.out);
     }
 
     pub fn can_resize(&self) -> bool {
@@ -355,15 +411,19 @@ fn writer(mut stdin: ChildStdin, rx: mpsc::Receiver<Vec<u8>>) {
     }
 }
 
-fn reader(
-    stdout: std::process::ChildStdout,
-    out: &mpsc::Sender<Vec<u8>>,
-    fb: &Mutex<Framebuffer>,
-    pending: &AtomicBool,
-    resizable: &AtomicBool,
-    tx: &async_channel::Sender<Event>,
-    ready: &mut bool,
-) -> Result<()> {
+/// What the reader shares with the rest of the connection.
+#[derive(Clone, Copy)]
+struct Shared<'a> {
+    out: &'a mpsc::Sender<Vec<u8>>,
+    fb: &'a Mutex<Framebuffer>,
+    pending: &'a AtomicBool,
+    resizable: &'a AtomicBool,
+    sound: &'a SoundState,
+    tx: &'a async_channel::Sender<Event>,
+}
+
+fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate::audio::Player, ready: &mut bool) -> Result<()> {
+    let Shared { out, fb, pending, resizable, sound, tx } = shared;
     let mut r = BufReader::with_capacity(256 * 1024, stdout);
     let init = rfb::handshake(&mut r, &mut |m| {
         let _ = out.send(m);
@@ -375,7 +435,13 @@ fn reader(
     let mut zrle = ZrleDecoder::default();
     loop {
         match rfb::read_message(&mut r, fb, &mut zrle)? {
-            ServerMessage::Update { resized, size_reply, cursor } => {
+            ServerMessage::Update { resized, size_reply, cursor, sound: offered } => {
+                if offered && !sound.offered.swap(true, Ordering::Relaxed) {
+                    let _ = out.send(rfb::sound_format(crate::audio::CHANNELS, crate::audio::RATE));
+                    if sound.wanted.load(Ordering::Relaxed) {
+                        let _ = out.send(rfb::sound_on(true));
+                    }
+                }
                 if let Some(c) = cursor {
                     let _ = tx.send_blocking(Event::Cursor(c));
                 }
@@ -398,6 +464,19 @@ fn reader(
             }
             ServerMessage::Bell => {
                 let _ = tx.send_blocking(Event::Bell);
+            }
+            ServerMessage::Sound(s) => match s {
+                rfb::Sound::Begin => player.begin(),
+                // Sound that was on its way when it was turned off is not
+                // played.
+                rfb::Sound::Data(d) if sound.wanted.load(Ordering::Relaxed) => player.play(d),
+                rfb::Sound::Data(_) => {}
+                rfb::Sound::End => player.end(),
+            },
+            ServerMessage::Microphone(on) => {
+                eprintln!("the session {} the microphone", if on { "asks for" } else { "no longer uses" });
+                sound.mic_asked.store(on, Ordering::Relaxed);
+                sound.update_mic(out);
             }
             ServerMessage::CutText(_) | ServerMessage::Other => {}
         }

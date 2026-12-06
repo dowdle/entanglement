@@ -73,6 +73,10 @@ pub struct Ui {
     menu_key: Cell<usize>,
     /// The session's screen follows the window (menu, saved).
     resize_session: Cell<bool>,
+    /// Play the session's sound.
+    sound: Cell<bool>,
+    /// Let the session use the microphone.
+    microphone: Cell<bool>,
     /// The server refused to resize this session for good: stop asking.
     resize_refused: Cell<bool>,
 }
@@ -114,6 +118,8 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
         logging_out: Cell::new(false),
         menu_key: Cell::new(0),
         resize_session: Cell::new(settings.resize_session),
+        sound: Cell::new(settings.sound),
+        microphone: Cell::new(settings.microphone),
         resize_refused: Cell::new(false),
     });
     let u = ui.clone();
@@ -258,7 +264,7 @@ impl Ui {
         let (tx, rx) = async_channel::unbounded();
         let id = self.id.get() + 1;
         self.id.set(id);
-        match Connection::start(Target { server: server.clone(), user: user.clone() }, &args, tx.clone()) {
+        match Connection::start(Target { server: server.clone(), user: user.clone() }, &args, self.sound.get(), self.microphone.get(), tx.clone()) {
             Ok(c) => *self.conn.borrow_mut() = Some(Rc::new(c)),
             Err(e) => {
                 l.status.set_text(&format!("{e:#}"));
@@ -277,6 +283,8 @@ impl Ui {
             full_screen: full,
             menu_key: MENU_KEYS[key].0.into(),
             resize_session: self.resize_session.get(),
+            sound: self.sound.get(),
+            microphone: self.microphone.get(),
         }
         .save();
         self.resize_refused.set(false);
@@ -444,6 +452,8 @@ impl Ui {
         let menu = gio::Menu::new();
         menu.append(Some("Full Screen"), Some("win.fullscreen"));
         menu.append(Some("Resize Session with Window"), Some("win.resize-session"));
+        menu.append(Some("Play Sound"), Some("win.sound"));
+        menu.append(Some("Use Microphone"), Some("win.microphone"));
         if key_sym != 0 {
             menu.append(Some(&format!("Send {key_name}")), Some("win.send-menu-key"));
         }
@@ -550,6 +560,36 @@ impl Ui {
             a.set_state(&on.to_variant());
             let mut s = Settings::load();
             s.resize_session = on;
+            s.save();
+        });
+        window.add_action(&a);
+
+        let a = gio::SimpleAction::new_stateful("sound", None, &self.sound.get().to_variant());
+        let ui = self.clone();
+        a.connect_activate(move |a, _| {
+            let on = !ui.sound.get();
+            ui.sound.set(on);
+            a.set_state(&on.to_variant());
+            if let Some(c) = &*ui.conn.borrow() {
+                c.set_sound(on);
+            }
+            let mut s = Settings::load();
+            s.sound = on;
+            s.save();
+        });
+        window.add_action(&a);
+
+        let a = gio::SimpleAction::new_stateful("microphone", None, &self.microphone.get().to_variant());
+        let ui = self.clone();
+        a.connect_activate(move |a, _| {
+            let on = !ui.microphone.get();
+            ui.microphone.set(on);
+            a.set_state(&on.to_variant());
+            if let Some(c) = &*ui.conn.borrow() {
+                c.set_mic(on);
+            }
+            let mut s = Settings::load();
+            s.microphone = on;
             s.save();
         });
         window.add_action(&a);

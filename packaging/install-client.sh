@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs the Entanglement client (built with cargo build --release) for
-# all users. Run as root from the source directory. Needs OpenSSH's client.
+# all users. Run as root from the source directory. Needs OpenSSH's client
+# and, for sound, PipeWire's pw-cat (pipewire-utils, or pipewire-bin).
 set -e
 PREFIX=${PREFIX:-/usr/local}
 install -D -m 755 target/release/entanglement "$PREFIX/bin/entanglement"

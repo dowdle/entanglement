@@ -3,6 +3,7 @@
 //!
 //! SPDX-License-Identifier: GPL-3.0-or-later
 
+mod audio;
 mod capture;
 mod frame;
 mod gnome;
@@ -128,6 +129,9 @@ fn run() -> Result<()> {
     let size = frames.latest().map(|f| (f.width, f.height)).context("the desktop sent no picture")?;
     eprintln!("screen {}×{}", size.0, size.1);
 
+    let sound = Arc::new(audio::Sound::default());
+    audio::spawn(sound.clone());
+
     let listener = listen(&o.socket)?;
     eprintln!("listening on {}", o.socket.display());
     let user = std::env::var("USER").unwrap_or_default();
@@ -138,6 +142,7 @@ fn run() -> Result<()> {
         name: format!("{user}@{} (Entanglement)", host.trim()),
         viewers: rfb::Viewers::new(o.socket.with_file_name("viewers")),
         resize,
+        sound,
     });
     rfb::serve(listener, server)
 }

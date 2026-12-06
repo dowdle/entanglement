@@ -15,6 +15,10 @@ const ENC_ZRLE: i32 = 16;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 const ENC_CURSOR_ALPHA: i32 = -314;
+const ENC_QEMU_AUDIO: i32 = -259;
+/// Entanglement's own: the client has a microphone.
+const ENC_ENT_MICROPHONE: i32 = -0x456e_7401;
+const MSG_ENT: u8 = 230;
 const TILE: usize = 64;
 
 /// The remote screen: 4 bytes per pixel, blue, green, red, alpha (255).
@@ -143,7 +147,7 @@ pub fn setup(width: usize, height: usize) -> Vec<u8> {
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&[16, 8, 0, 0, 0, 0]);
-    let encodings = [ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA];
+    let encodings = [ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_MICROPHONE];
     m.extend_from_slice(&[2, 0]);
     m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
     for e in encodings {
@@ -200,12 +204,44 @@ pub struct PointerShape {
     pub rgba: Vec<u8>,
 }
 
+pub enum Sound {
+    Begin,
+    Data(Vec<u8>),
+    End,
+}
+
+/// QEMU audio: 16-bit signed samples, the client's channels and rate.
+pub fn sound_format(channels: u8, rate: u32) -> Vec<u8> {
+    let mut m = vec![255, 1, 0, 2, 3, channels];
+    m.extend_from_slice(&rate.to_be_bytes());
+    m
+}
+
+/// Entanglement: sound from the microphone.
+pub fn mic_data(data: &[u8]) -> Vec<u8> {
+    let mut m = vec![MSG_ENT, 0, 0, 0];
+    m.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    m.extend_from_slice(data);
+    m
+}
+
+/// QEMU audio: turns the sound on or off.
+pub fn sound_on(on: bool) -> Vec<u8> {
+    vec![255, 1, 0, if on { 0 } else { 1 }]
+}
+
 pub enum ServerMessage {
     /// The screen changed (and maybe its size). `size_reply`: the server
     /// can resize the screen, and this is its word on it (reason, status;
     /// reason 1 answers this client's request, status 0 is done).
-    /// `cursor`: the pointer looks different.
-    Update { resized: bool, size_reply: Option<(u16, u16)>, cursor: Option<PointerShape> },
+    /// `cursor`: the pointer looks different. `sound`: the server can
+    /// send sound (QEMU's audio extension).
+    Update { resized: bool, size_reply: Option<(u16, u16)>, cursor: Option<PointerShape>, sound: bool },
+    /// The session wants the microphone (an application records), or no
+    /// longer.
+    Microphone(bool),
+    /// Sound from the session (48 kHz 16-bit stereo, as asked).
+    Sound(Sound),
     Bell,
     /// The server's clipboard (used from stage 6).
     #[allow(dead_code)]
@@ -223,6 +259,7 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
             let mut resized = false;
             let mut size_reply = None;
             let mut cursor = None;
+            let mut sound = false;
             for _ in 0..n {
                 let x = read_u16(r)? as usize;
                 let y = read_u16(r)? as usize;
@@ -274,10 +311,14 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
                         let rgba = read_vec(r, w * h * 4)?;
                         cursor = Some(PointerShape { width: w, height: h, hot_x: x.min(w.saturating_sub(1)), hot_y: y.min(h.saturating_sub(1)), rgba });
                     }
+                    ENC_QEMU_AUDIO => sound = true,
+                    // The server takes the microphone: it asks when it
+                    // wants it.
+                    ENC_ENT_MICROPHONE => {}
                     e => bail!("the server sent an update this client did not ask for (encoding {e})"),
                 }
             }
-            Ok(ServerMessage::Update { resized, size_reply, cursor })
+            Ok(ServerMessage::Update { resized, size_reply, cursor, sound })
         }
         1 => {
             read_u8(r)?;
@@ -294,6 +335,34 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
                 bail!("the server sent too much clipboard text");
             }
             Ok(ServerMessage::CutText(read_vec(r, len)?))
+        }
+        MSG_ENT => {
+            let mut b = [0u8; 3];
+            r.read_exact(&mut b)?;
+            match b[0] {
+                0 => Ok(ServerMessage::Microphone(true)),
+                1 => Ok(ServerMessage::Microphone(false)),
+                op => bail!("the server sent an unknown Entanglement message ({op})"),
+            }
+        }
+        255 => {
+            // QEMU: only its audio messages (1).
+            let sub = read_u8(r)?;
+            if sub != 1 {
+                bail!("the server sent an unknown QEMU message ({sub})");
+            }
+            match read_u16(r)? {
+                0 => Ok(ServerMessage::Sound(Sound::End)),
+                1 => Ok(ServerMessage::Sound(Sound::Begin)),
+                2 => {
+                    let len = read_u32(r)? as usize;
+                    if len > 1 << 20 {
+                        bail!("the server sent too much sound at once");
+                    }
+                    Ok(ServerMessage::Sound(Sound::Data(read_vec(r, len)?)))
+                }
+                op => bail!("the server sent an unknown sound message ({op})"),
+            }
         }
         t => bail!("the server sent an unknown message ({t})"),
     }
@@ -490,7 +559,7 @@ mod tests {
         msg.extend([2, 128, 1, 224, 0, 0, 0, 0]);
         let fb = Mutex::new(Framebuffer::new(400, 300));
         let m = read_message(&mut &msg[..], &fb, &mut ZrleDecoder::default()).unwrap();
-        assert!(matches!(m, ServerMessage::Update { resized: true, size_reply: Some((1, 0)), cursor: None }));
+        assert!(matches!(m, ServerMessage::Update { resized: true, size_reply: Some((1, 0)), cursor: None, sound: false }));
         let f = fb.lock().unwrap();
         assert_eq!((f.width, f.height), (640, 480));
         assert_eq!(set_desktop_size(640, 480).len(), 8 + 16);
@@ -508,6 +577,22 @@ mod tests {
         }
         // Too many: one area around them all.
         assert_eq!(fb.dirty, [(0, 5, 65, 7)]);
+    }
+
+    #[test]
+    fn sound() {
+        let mut msg = vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 4];
+        msg.extend((-259i32).to_be_bytes());
+        msg.extend([255, 1, 0, 1, 255, 1, 0, 2, 0, 0, 0, 4, 1, 2, 3, 4, 255, 1, 0, 0]);
+        let fb = Mutex::new(Framebuffer::new(4, 4));
+        let mut z = ZrleDecoder::default();
+        let r = &mut &msg[..];
+        assert!(matches!(read_message(r, &fb, &mut z).unwrap(), ServerMessage::Update { sound: true, .. }));
+        assert!(matches!(read_message(r, &fb, &mut z).unwrap(), ServerMessage::Sound(Sound::Begin)));
+        let ServerMessage::Sound(Sound::Data(d)) = read_message(r, &fb, &mut z).unwrap() else { panic!("no sound") };
+        assert_eq!(d, [1, 2, 3, 4]);
+        assert!(matches!(read_message(r, &fb, &mut z).unwrap(), ServerMessage::Sound(Sound::End)));
+        assert_eq!(sound_format(2, 48000), [255, 1, 0, 2, 3, 2, 0, 0, 0xbb, 0x80]);
     }
 
     #[test]
@@ -548,7 +633,7 @@ mod tests {
         let fb = Mutex::new(Framebuffer::new(2, 1));
         assert!(matches!(
             read_message(&mut r, &fb, &mut ZrleDecoder::default()).unwrap(),
-            ServerMessage::Update { resized: false, size_reply: None, cursor: None }
+            ServerMessage::Update { resized: false, size_reply: None, cursor: None, sound: false }
         ));
         assert_eq!(fb.lock().unwrap().data, [0, 0, 0, 255, 1, 2, 3, 255]);
     }

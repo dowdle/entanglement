@@ -49,5 +49,14 @@ xdotool):
   screenshot of `:5` with the pointer in it (`xwd` leaves it out, and the
   pointer is TigerVNC's own, from the shape the agent sends):
   `DISPLAY=:5 ~/cursor-shot.py /tmp/shot.png [50%]`.
+- Test viewers that talk to an agent's socket directly (copy them to
+  `/tmp` in the VM and run them as the session's user, for example
+  `sudo -u alice /tmp/rawvnc.py /run/user/1001/entanglement/vnc.sock
+  /tmp/shot.png`): `rawvnc.py` (raw pixels only: the pointer is drawn
+  in), `sndvnc.py SOCKET SECONDS` (asks for sound and measures it),
+  `micvnc.py SOCKET SECONDS` (a microphone that sends a 440 Hz tone when
+  asked). `sine.py SECONDS` makes a tone to play with `pw-cat --playback
+  --raw -`; `measure.py` measures a mono recording from `pw-cat --record
+  --raw --channels 1 -`. pw-cat needs `pipewire-utils` in the VM.
 - The server is installed in the VM with `sudo packaging/install-server.sh`
   (from `~/entanglement`). `dev` can SSH to `alice` and `bob` with its key.

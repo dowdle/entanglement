@@ -15,6 +15,10 @@ pub struct Settings {
     pub menu_key: String,
     /// The session's screen follows the viewer window's size.
     pub resize_session: bool,
+    /// Play the session's sound.
+    pub sound: bool,
+    /// Let the session use the microphone (off unless chosen).
+    pub microphone: bool,
 }
 
 impl Default for Settings {
@@ -26,6 +30,8 @@ impl Default for Settings {
             full_screen: false,
             menu_key: String::new(),
             resize_session: true,
+            sound: true,
+            microphone: false,
         }
     }
 }
@@ -53,6 +59,8 @@ impl Settings {
                 "full_screen" => s.full_screen = v == "true",
                 "menu_key" => s.menu_key = v,
                 "resize_session" => s.resize_session = v != "false",
+                "sound" => s.sound = v != "false",
+                "microphone" => s.microphone = v == "true",
                 _ => {}
             }
         }
@@ -67,8 +75,8 @@ impl Settings {
         let _ = std::fs::write(
             f,
             format!(
-                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\n",
-                self.server, self.user, self.desktop, self.full_screen, self.menu_key, self.resize_session
+                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\nsound = {}\nmicrophone = {}\n",
+                self.server, self.user, self.desktop, self.full_screen, self.menu_key, self.resize_session, self.sound, self.microphone
             ),
         );
     }

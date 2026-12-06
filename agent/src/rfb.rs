@@ -12,6 +12,18 @@
 //! Alpha, or the older Cursor with a 1-bit mask) and draw it themselves,
 //! where their own pointer is. For viewers that can do neither, the agent
 //! draws it into the picture it sends them.
+//!
+//! Sound uses QEMU's audio extension: a viewer that lists its encoding is
+//! told the server has it (an empty rectangle of that encoding), picks the
+//! format and turns it on; the server then sends "begin", pieces of sound,
+//! and "end" after a pause. A third thread per viewer sends the sound;
+//! the socket is shared, a whole message at a time.
+//!
+//! The microphone is Entanglement's own extension (QEMU's has none): a
+//! viewer that lists `ENC_ENT_MICROPHONE` is told the server takes one (an
+//! empty rectangle), then "start" and "stop" (message 230) as applications
+//! in the session begin and end recording, and sends 48 kHz 16-bit mono
+//! sound (message 230 too) in between.
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -20,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
+use crate::audio::{self, Sound};
 use crate::frame::{CursorShape, Frame, Frames};
 use crate::input::{Input, VncInput};
 use crate::pixel::PixelFormat;
@@ -31,6 +44,19 @@ const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 const ENC_CURSOR: i32 = -239;
 const ENC_CURSOR_ALPHA: i32 = -314;
+const ENC_QEMU_AUDIO: i32 = -259;
+/// "Ent" 1: the viewer has a microphone.
+const ENC_ENT_MICROPHONE: i32 = -0x456e_7401;
+/// Entanglement's messages, both ways.
+const MSG_ENT: u8 = 230;
+const ENT_MIC_START: u8 = 0;
+const ENT_MIC_STOP: u8 = 1;
+const ENT_MIC_DATA: u8 = 0;
+
+/// QEMU audio: the only format offered (16-bit signed, stereo, 48 kHz).
+const QEMU_AUDIO_S16: u8 = 3;
+/// After this long without sound, the viewer is told it ended.
+const SOUND_PAUSE: Duration = Duration::from_secs(2);
 
 /// Screen sizes a viewer may ask for.
 const MIN_SIZE: (usize, usize) = (320, 200);
@@ -48,6 +74,8 @@ pub struct Server {
     pub viewers: Viewers,
     /// Changes the screen size when a viewer asks; None: the size is fixed.
     pub resize: Option<Arc<dyn Resize>>,
+    /// What the session's speakers play.
+    pub sound: Arc<Sound>,
 }
 
 /// Changes the desktop's screen size (VNC SetDesktopSize). It only asks:
@@ -121,6 +149,13 @@ struct Shared {
     /// A size request to refuse, with its status (1 not allowed, 2 the
     /// desktop failed, 3 invalid).
     resize_refused: Option<u16>,
+    /// The viewer has been told the server has sound.
+    sound_offered: bool,
+    /// The viewer wants sound (and asked for a format the server sends).
+    sound_on: bool,
+    sound_format_ok: bool,
+    /// The viewer has been told the server takes its microphone.
+    mic_offered: bool,
 }
 
 impl Shared {
@@ -159,7 +194,7 @@ fn handle(mut conn: UnixStream, server: &Server) -> Result<()> {
     r
 }
 
-fn serve_viewer(mut conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> {
+fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> {
     let shared = Arc::new(Mutex::new(Shared {
         format: PixelFormat::NATIVE,
         encodings: vec![ENC_RAW],
@@ -168,7 +203,20 @@ fn serve_viewer(mut conn: UnixStream, server: &Server, frame: &Frame) -> Result<
         announced: false,
         resize_asked: None,
         resize_refused: None,
+        sound_offered: false,
+        sound_on: false,
+        sound_format_ok: false,
+        mic_offered: false,
     }));
+    let writer = Arc::new(Mutex::new(conn.try_clone()?));
+
+    let sounds = {
+        let shared = shared.clone();
+        let writer = writer.clone();
+        let sound = server.sound.clone();
+        let pieces = sound.listen();
+        std::thread::Builder::new().name("viewer-sound".into()).spawn(move || send_sound(&pieces, &sound, &shared, &writer))?
+    };
 
     let reader = {
         let conn = conn.try_clone()?;
@@ -176,9 +224,10 @@ fn serve_viewer(mut conn: UnixStream, server: &Server, frame: &Frame) -> Result<
         let frames = server.frames.clone();
         let input = server.input.clone();
         let resize = server.resize.clone();
+        let sound = server.sound.clone();
         std::thread::Builder::new().name("viewer-in".into()).spawn(move || {
             let mut vnc = VncInput::default();
-            let r = read_messages(conn, &shared, &frames, &*input, resize.as_deref(), &mut vnc);
+            let r = read_messages(conn, &shared, &frames, &*input, resize.as_deref(), &sound, &mut vnc);
             vnc.release_all(&*input);
             shared.lock().unwrap().gone = true;
             frames.nudge();
@@ -186,9 +235,10 @@ fn serve_viewer(mut conn: UnixStream, server: &Server, frame: &Frame) -> Result<
         })?
     };
 
-    let result = send_updates(&mut conn, &shared, server, frame.width, frame.height);
+    let result = send_updates(&writer, &shared, server, frame.width, frame.height);
     let _ = conn.shutdown(std::net::Shutdown::Both);
     let read_result = reader.join().unwrap_or(Ok(()));
+    let _ = sounds.join();
     result.and(read_result)
 }
 
@@ -233,6 +283,7 @@ fn read_messages(
     frames: &Frames,
     input: &dyn Input,
     resize: Option<&dyn Resize>,
+    sound: &Sound,
     vnc: &mut VncInput,
 ) -> Result<()> {
     let mut kind = [0u8];
@@ -290,6 +341,44 @@ fn read_messages(
                 let len = i32::from_be_bytes(b[3..7].try_into().unwrap()).unsigned_abs() as u64;
                 std::io::copy(&mut (&mut conn).take(len), &mut std::io::sink())?;
             }
+            255 => {
+                // QEMU: only its audio messages (1).
+                let mut b = [0u8; 3];
+                conn.read_exact(&mut b)?;
+                if b[0] != 1 {
+                    bail!("unknown QEMU message {} from the viewer", b[0]);
+                }
+                match u16::from_be_bytes([b[1], b[2]]) {
+                    0 => shared.lock().unwrap().sound_on = true,
+                    1 => shared.lock().unwrap().sound_on = false,
+                    2 => {
+                        let mut f = [0u8; 6];
+                        conn.read_exact(&mut f)?;
+                        let (format, channels, rate) = (f[0], f[1], u32::from_be_bytes(f[2..6].try_into().unwrap()));
+                        let ok = (format, channels as u32, rate) == (QEMU_AUDIO_S16, audio::CHANNELS, audio::RATE);
+                        if !ok {
+                            eprintln!("viewer asks for sound as format {format}, {channels} channels, {rate} Hz: not offered");
+                        }
+                        shared.lock().unwrap().sound_format_ok = ok;
+                    }
+                    op => bail!("unknown QEMU audio message {op} from the viewer"),
+                }
+            }
+            MSG_ENT => {
+                // Entanglement: sound from the viewer's microphone.
+                let mut b = [0u8; 7];
+                conn.read_exact(&mut b)?;
+                if b[0] != ENT_MIC_DATA {
+                    bail!("unknown Entanglement message {} from the viewer", b[0]);
+                }
+                let len = u32::from_be_bytes(b[3..7].try_into().unwrap()) as usize;
+                if len > 1 << 20 {
+                    bail!("the viewer sent too much microphone sound at once");
+                }
+                let mut data = vec![0u8; len];
+                conn.read_exact(&mut data)?;
+                sound.speak(&data);
+            }
             251 => {
                 // SetDesktopSize: one screen of the size the viewer wants.
                 let mut b = [0u8; 7];
@@ -325,7 +414,56 @@ fn read_messages(
     }
 }
 
-fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, mut width: usize, mut height: usize) -> Result<()> {
+/// Sends what the speakers play while the viewer wants it, and asks for
+/// the viewer's microphone while an application records.
+fn send_sound(pieces: &std::sync::mpsc::Receiver<Arc<[u8]>>, sound: &Sound, shared: &Mutex<Shared>, writer: &Mutex<UnixStream>) -> Result<()> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut playing = false;
+    let mut mic_asked = false;
+    let mut silent_since = Instant::now();
+    let mut msg = Vec::new();
+    loop {
+        let piece = pieces.recv_timeout(Duration::from_millis(200));
+        let (on, mic) = {
+            let s = shared.lock().unwrap();
+            if s.gone {
+                return Ok(());
+            }
+            (s.sound_on && s.sound_format_ok, s.mic_offered)
+        };
+        msg.clear();
+        if piece.is_ok() {
+            silent_since = Instant::now();
+        }
+        if mic && sound.mic_wanted() != mic_asked {
+            mic_asked = !mic_asked;
+            msg.extend_from_slice(&[MSG_ENT, if mic_asked { ENT_MIC_START } else { ENT_MIC_STOP }, 0, 0]);
+        }
+        match piece {
+            Ok(data) if on => {
+                if !playing {
+                    msg.extend_from_slice(&[255, 1, 0, 1]); // begin
+                    playing = true;
+                }
+                msg.extend_from_slice(&[255, 1, 0, 2]);
+                msg.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                msg.extend_from_slice(&data);
+            }
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            // Turned off, or a pause.
+            _ if playing && (!on || silent_since.elapsed() > SOUND_PAUSE) => {
+                msg.extend_from_slice(&[255, 1, 0, 0]); // end
+                playing = false;
+            }
+            _ => {}
+        }
+        if !msg.is_empty() {
+            writer.lock().unwrap().write_all(&msg)?;
+        }
+    }
+}
+
+fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Server, mut width: usize, mut height: usize) -> Result<()> {
     let mut zrle = zrle::Encoder::new();
     let mut sent: Option<Arc<Frame>> = None;
     // The pointer as last sent: its serial (drawn into the picture) and
@@ -333,7 +471,7 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
     let (mut sent_pointer, mut sent_shape) = (0, 0);
     let mut out = Vec::new();
     loop {
-        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked) = {
+        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked, offer_sound, offer_mic) = {
             let mut s = shared.lock().unwrap();
             if s.gone {
                 return Ok(());
@@ -349,6 +487,8 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
                 ext && !s.announced,
                 s.resize_refused.take(),
                 s.resize_asked,
+                s.encodings.contains(&ENC_QEMU_AUDIO) && !s.sound_offered,
+                s.encodings.contains(&ENC_ENT_MICROPHONE) && !s.mic_offered,
             )
         };
         // A refused size request is answered straight away, with the
@@ -362,7 +502,7 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
                 out.clear();
                 out.extend_from_slice(&[0, 0, 0, 1]);
                 ext_size_rect(&mut out, 1, status, width, height);
-                conn.write_all(&out)?;
+                writer.lock().unwrap().write_all(&out)?;
             }
             continue;
         }
@@ -386,7 +526,7 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
         let pointer_moved = drawn && pointer.serial != sent_pointer;
         let rects = match &sent {
             Some(old) if request.incremental && !new_size => {
-                if old.serial == frame.serial && !pointer_moved && !shape_due && !announce && !answered {
+                if old.serial == frame.serial && !pointer_moved && !shape_due && !announce && !answered && !offer_sound && !offer_mic {
                     server.frames.wait(frame.serial, Duration::from_millis(30));
                     continue;
                 }
@@ -398,14 +538,22 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
         let rects = rects.unwrap_or_else(|| changed_areas(sent.as_ref().unwrap(), &frame));
         sent_pointer = pointer.serial;
         let size_rect = new_size || announce || answered;
-        if rects.is_empty() && !size_rect && !shape_due {
+        if rects.is_empty() && !size_rect && !shape_due && !offer_sound && !offer_mic {
             sent = Some(frame);
             continue;
         }
 
         out.clear();
         out.extend_from_slice(&[0, 0]);
-        out.extend_from_slice(&((rects.len() + size_rect as usize + shape_due as usize) as u16).to_be_bytes());
+        out.extend_from_slice(&((rects.len() + size_rect as usize + shape_due as usize + offer_sound as usize + offer_mic as usize) as u16).to_be_bytes());
+        if offer_mic {
+            rect_header(&mut out, 0, 0, frame.width, frame.height, ENC_ENT_MICROPHONE);
+            shared.lock().unwrap().mic_offered = true;
+        }
+        if offer_sound {
+            rect_header(&mut out, 0, 0, frame.width, frame.height, ENC_QEMU_AUDIO);
+            shared.lock().unwrap().sound_offered = true;
+        }
         if shape_due && let (Some(shape), Some(enc)) = (&pointer.shape, cursor_enc) {
             cursor_rect(&mut out, shape, enc, &format);
             sent_shape = pointer.shape_serial;
@@ -443,7 +591,7 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
             let pixels: usize = rects.iter().map(|r| r.2 * r.3).sum();
             eprintln!("update: {} areas, {pixels} pixels, {} bytes ({})", rects.len(), out.len(), if encoding == ENC_ZRLE { "ZRLE" } else { "raw" });
         }
-        conn.write_all(&out)?;
+        writer.lock().unwrap().write_all(&out)?;
         sent = Some(frame);
     }
 }
@@ -589,6 +737,7 @@ mod tests {
             name: "test".into(),
             viewers: Viewers { file: None, count: Mutex::new(0) },
             resize: None,
+            sound: Default::default(),
         });
         let (mut viewer, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
@@ -671,6 +820,7 @@ mod tests {
             name: "t".into(),
             viewers: Viewers { file: None, count: Mutex::new(0) },
             resize: Some(Arc::new(Desk(frames.clone()))),
+            sound: Default::default(),
         });
         let (mut v, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
@@ -732,6 +882,7 @@ mod tests {
             name: "t".into(),
             viewers: Viewers { file: None, count: Mutex::new(0) },
             resize: None,
+            sound: Default::default(),
         });
         let (mut v, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
@@ -756,6 +907,69 @@ mod tests {
         v.read_exact(&mut head).unwrap();
         assert_eq!(&head[..4], &[0, 0, 0, 1]);
         assert_eq!(&head[4..12], &[0, 1, 0, 1, 1, 144, 1, 44]); // reason 1, status 1, 400×300
+        drop(v);
+        let _ = t.join();
+    }
+
+    #[test]
+    fn sends_sound() {
+        let frames = Arc::new(Frames::default());
+        frames.publish(400, 300, vec![0; 400 * 300]);
+        struct NoInput;
+        impl Input for NoInput {
+            fn pointer_to(&self, _: f64, _: f64) {}
+            fn button(&self, _: u32, _: bool) {}
+            fn scroll(&self, _: crate::input::Axis, _: i32) {}
+            fn key(&self, _: u32, _: bool) {}
+        }
+        let sound = Arc::new(Sound::default());
+        let server = Arc::new(Server {
+            frames,
+            input: Arc::new(NoInput),
+            name: "t".into(),
+            viewers: Viewers { file: None, count: Mutex::new(0) },
+            resize: None,
+            sound: sound.clone(),
+        });
+        let (mut v, agent) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || handle(agent, &server));
+        let mut skip = vec![0u8; 12];
+        v.read_exact(&mut skip).unwrap();
+        v.write_all(b"RFB 003.008\n").unwrap();
+        let mut b = [0u8; 2];
+        v.read_exact(&mut b).unwrap();
+        v.write_all(&[1]).unwrap();
+        let mut b = [0u8; 4];
+        v.read_exact(&mut b).unwrap();
+        v.write_all(&[1]).unwrap();
+        let mut init = vec![0u8; 24 + 1];
+        v.read_exact(&mut init).unwrap();
+        let mut enc = vec![2, 0, 0, 1];
+        enc.extend(ENC_QEMU_AUDIO.to_be_bytes());
+        v.write_all(&enc).unwrap();
+        // A full update, with the sound offer first.
+        v.write_all(&[3, 0, 0, 0, 0, 0, 1, 144, 1, 44]).unwrap();
+        let mut head = [0u8; 4 + 12];
+        v.read_exact(&mut head).unwrap();
+        assert_eq!(&head[..4], &[0, 0, 0, 2]);
+        assert_eq!(&head[12..16], &ENC_QEMU_AUDIO.to_be_bytes());
+        let mut rest = vec![0u8; 12 + 400 * 300 * 4];
+        v.read_exact(&mut rest).unwrap();
+        // 16-bit stereo 48 kHz, then on.
+        v.write_all(&[255, 1, 0, 2, QEMU_AUDIO_S16, 2, 0, 0, 0xbb, 0x80]).unwrap();
+        v.write_all(&[255, 1, 0, 0]).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        sound.play(&[1, 2, 3, 4]);
+        let mut m = [0u8; 4 + 4 + 4 + 4];
+        v.read_exact(&mut m).unwrap();
+        assert_eq!(m, [255, 1, 0, 1, 255, 1, 0, 2, 0, 0, 0, 4, 1, 2, 3, 4]);
+        // Off: the sound ends.
+        v.write_all(&[255, 1, 0, 1]).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        sound.play(&[5, 6, 7, 8]);
+        let mut m = [0u8; 4];
+        v.read_exact(&mut m).unwrap();
+        assert_eq!(m, [255, 1, 0, 0]);
         drop(v);
         let _ = t.join();
     }

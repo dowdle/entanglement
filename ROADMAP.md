@@ -151,8 +151,37 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   scaled when the session is scaled down to fit the window.
 
 ## 5. Sound
-- Playback and microphone through the SSH connection (PipeWire's
-  PulseAudio protocol, as a start).
+- In the VNC connection rather than a second SSH forward (it comes back
+  with the session, needs no socket of the client's sound server on the
+  server, and the web client can use it later).
+- The agent makes two PipeWire nodes in the session (streams with
+  `media.class` Audio/Sink and Audio/Source, `priority.session` 2000, so
+  they are the defaults): "Entanglement (the client's speakers)" and
+  "Entanglement (the client's microphone)". (Tested by hand first with
+  `pw-cat -P '{ media.class=Audio/Sink }'`.)
+- Playback: QEMU's audio extension (pseudo-encoding -259; the server
+  answers it with an empty rectangle, the viewer sets 16-bit/2/48000 and
+  turns it on; begin, data, end after 2 s of silence). Plain PCM: about
+  1.5 Mbit/s while something plays, nothing when quiet. A third thread per
+  viewer sends it; the socket is shared a whole message at a time (sound
+  waits behind a large screen update).
+- Microphone: Entanglement's own extension (QEMU's has no recording):
+  pseudo-encoding -0x456e7401, message 230 both ways (server: start/stop
+  as an application in the session begins or stops recording, that is
+  when the source node streams; client: 16-bit mono 48 kHz in 20 ms
+  pieces). The agent keeps at most 0.3 s waiting (back to 0.1 s beyond),
+  silence when none.
+- Client: `pw-cat --playback/--record --raw` (no sound library to link);
+  menu "Play Sound" (on) and "Use Microphone" (off until chosen: a remote
+  application should not hear the room unless the user said so); both
+  remembered.
+- Tested in the VM with test viewers (`sndvnc.py`, `micvnc.py`: 440 Hz
+  tones, measured): alice's agent alone, then through the client running
+  in bob's session (tone in alice's session → client → bob's speakers;
+  bob's microphone → client → alice's recording, 0.5 s to start), and both
+  toggles off.
+- Later: Opus (needs libopus), so sound fits slower links; a delay
+  measurement.
 
 ## 6. Clipboard and files
 - Copy and paste between the client and the session.

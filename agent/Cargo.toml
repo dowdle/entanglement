@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 anyhow = "1"
 flate2 = "1"
-pipewire = "0.10"
+pipewire = { version = "0.10", features = ["v0_3_49"] }
 wayland-client = "0.31"
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 xkbcommon = { version = "0.9", default-features = false }
