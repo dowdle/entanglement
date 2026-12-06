@@ -1,0 +1,24 @@
+.TH ENTANGLEMENT-AGENT 8 2026-12 "Entanglement 0.1.0" "System Administration"
+.SH NAME
+entanglement-agent \- the VNC server inside an Entanglement session
+.SH SYNOPSIS
+.B entanglement-agent
+.SH DESCRIPTION
+Started by
+.B entanglement-session
+inside each user's desktop session; not run by hand. It captures the
+session's screen (through GNOME's or KDE Plasma's remote desktop
+interfaces), takes the keyboard and pointer, and serves VNC on a socket
+in the user's runtime directory, which
+.BR entanglement-connect (1)
+connects to. It also carries the session's sound and microphone, the
+clipboard, shared folders, and moving pictures as H.264 where GStreamer
+has an encoder.
+.SH ENVIRONMENT
+.TP
+.B ENTANGLEMENT_TRACE=1
+Log each screen update and what viewers send (set it with a drop-in for
+.BR entanglement-session@.service ).
+.SH SEE ALSO
+.BR entanglement-admin (8),
+.BR entanglement-connect (1)

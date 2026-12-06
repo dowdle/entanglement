@@ -17,7 +17,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use entanglement_server::{Desktop, Record, Request, User, now, parse_size, unit_name};
+use entanglement_server::{Desktop, Record, Request, User, local_time, now, parse_size, unit_name};
 
 const USAGE: &str = "\
 Usage: entanglement-connect [--desktop gnome|plasma] [--size WIDTHxHEIGHT]
@@ -76,7 +76,7 @@ fn run() -> Result<()> {
                     Desktop::parse(&r.desktop).map_or(r.desktop.as_str(), |d| d.title()),
                     r.size,
                     r.state,
-                    when(r.started)
+                    local_time(r.started)
                 ),
                 None => println!("You have no session on this server."),
             }
@@ -191,12 +191,4 @@ fn relay(sock: UnixStream) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// A Unix time as local `YYYY-MM-DD HH:MM`.
-fn when(t: u64) -> String {
-    let t = t as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }

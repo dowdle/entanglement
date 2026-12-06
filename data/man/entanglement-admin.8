@@ -1,0 +1,42 @@
+.TH ENTANGLEMENT-ADMIN 8 2026-12 "Entanglement 0.1.0" "System Administration"
+.SH NAME
+entanglement-admin \- list and end Entanglement desktop sessions
+.SH SYNOPSIS
+.B entanglement-admin
+.RB [ list ]
+.br
+.B entanglement-admin end
+.IR USER ...
+.br
+.B entanglement-admin end \-\-all
+.br
+.B entanglement-admin config
+.SH DESCRIPTION
+.TP
+.B list
+The sessions on this server (the default): the user, the desktop, the
+screen size, the state (starting, running, ending), when it started, and
+how many viewers are connected, or since when nobody is. Only root can see
+the viewers.
+.TP
+.BI end " USER..."
+Log the users out of their sessions, as they would themselves. The
+applications in them are closed and unsaved work is lost. Only root can
+end other users' sessions.
+.TP
+.B end \-\-all
+End every session.
+.TP
+.B config
+Check
+.I /etc/entanglement/entanglement.conf
+and show the settings in effect. With a mistake in the file, it says what
+it is and exits with status 1 (the server then uses the defaults).
+.SH EXIT STATUS
+0 on success, 1 if anything failed.
+.SH SEE ALSO
+.BR entanglement-connect (1),
+.BR entanglement.conf (5),
+.BR journalctl (1):
+.B journalctl \-t entanglement\-session
+shows what sessions log.

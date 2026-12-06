@@ -66,3 +66,14 @@ xdotool):
   --raw --channels 1 -`. pw-cat needs `pipewire-utils` in the VM.
 - The server is installed in the VM with `sudo packaging/install-server.sh`
   (from `~/entanglement`). `dev` can SSH to `alice` and `bob` with its key.
+- Packages: `packaging/build-rpm.sh` in the VM (rpm-build, rpmlint and the
+  build dependencies are installed). The .deb packages are built in the
+  `debbuild` podman container (Debian 13, rustup's Rust; the source is
+  mounted read-only at /src, packages go to ~/debout):
+  `podman start debbuild; podman exec debbuild bash -c "rsync -a --delete
+  --exclude target --exclude .git /src/ /build/; cd /build && . ~/.cargo/env
+  && packaging/build-deb.sh && cp target/packages/*.deb /out/"`. `dev` has
+  lingering enabled so that containers survive the SSH session.
+- `/tmp` in the VM is cleared on each boot: copy the test tools (cdp.py and
+  others) in again.
+

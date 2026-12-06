@@ -1,0 +1,15 @@
+# Entanglement remote desktop sessions (entanglement-session), for Debian
+# and Ubuntu. The user has already logged in through SSH, so nothing here
+# asks for a password: only the account checks and the session (with
+# pam_systemd, from common-session). "auth" succeeds only for root (which
+# entanglement-session is), so this service cannot be used to log in.
+auth       required    pam_rootok.so
+account    required    pam_nologin.so
+@include common-account
+password   required    pam_deny.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session    required    pam_loginuid.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session    optional    pam_keyinit.so force revoke
+@include common-session
+session    optional    pam_gnome_keyring.so auto_start

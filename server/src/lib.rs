@@ -288,6 +288,21 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// A Unix time as local `YYYY-MM-DD HH:MM`.
+pub fn local_time(t: u64) -> String {
+    let t = t as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
+}
+
+/// How many viewers a session has and since when (the agent's note, in
+/// the user's runtime directory: readable by the user and root).
+pub fn viewers(user: &User) -> Option<(u32, u64)> {
+    let k = parse_keys(&fs::read_to_string(user.viewers_file()).ok()?);
+    Some((k.get("viewers")?.parse().ok()?, k.get("since")?.parse().ok()?))
+}
+
 // ------------------------------------------------------------ users
 
 #[derive(Clone, Debug)]

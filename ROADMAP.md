@@ -299,7 +299,31 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
 
 ## 8. Packages and administration
 - RPM and .deb packages, a configuration file, a list of sessions with
-  "end session" for the administrator.
+  "end session" for the administrator. Done:
+  - `entanglement-admin`: `list` (user, desktop, size, state, started,
+    viewers or "no, since"; viewers need root), `end USER...`/`end --all`
+    (systemctl stop of the session unit; others' only as root), `config`
+    (checks the file, prints the settings in effect, exit 1 on a mistake).
+  - Man pages: entanglement(1), entanglement-connect(1),
+    entanglement.conf(5), entanglement-admin(8), entanglement-agent(8).
+  - `packaging/stage.sh DESTDIR fedora|debian`: the file layout both
+    package formats use (Debian gets its own PAM file, with common-*).
+  - RPM (`packaging/entanglement.spec`, `build-rpm.sh`): server, web and
+    client subpackages, built offline from a vendored-crates tarball with
+    Fedora's Rust flags (debuginfo packages); SELinux label for
+    entanglement-session in %post (removed on erase); uninstalling the
+    server stops all sessions; web access off until enabled. rpmlint: only
+    spelling false positives and no URL. Tested in the VM: install over
+    the hand install, TigerVNC and web sessions, removal and reinstall.
+  - .deb (`build-deb.sh`, run on Debian/Ubuntu): binary packages made with
+    dpkg-deb, library dependencies from dpkg-shlibdeps, conffiles,
+    maintainer scripts. Built in a Debian 13 container (rustup's Rust:
+    Debian's 1.85 is too old); installs (with GNOME) and purges cleanly
+    there; lintian: only the placeholder maintainer address unless
+    DEBFULLNAME/DEBEMAIL are set. Sessions not yet tried on Debian.
+  - The web page uses noVNC's own H.264 decoder where it has one (1.6 and
+    newer, as in Debian 13) and its own with older ones.
+  - Later: a Debian/Ubuntu test VM; a project URL for the packages.
 
 ## Known limits
 

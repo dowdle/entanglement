@@ -1,0 +1,44 @@
+#!/bin/sh
+# Installs built Entanglement (cargo build --release) into DESTDIR, laid out
+# for packages: the RPM spec and build-deb.sh use it.
+#
+#   packaging/stage.sh DESTDIR [fedora|debian]
+#
+# The second argument picks the PAM file (Fedora's includes system-auth,
+# Debian's the common-* files).
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+D=$1
+FLAVOUR=${2:-fedora}
+cd "$(dirname "$(readlink -f "$0")")/.."
+T=${TARGET_DIR:-target/release}
+
+# Server
+install -D -m 755 "$T/entanglement-agent" "$D/usr/bin/entanglement-agent"
+install -D -m 755 "$T/entanglement-connect" "$D/usr/bin/entanglement-connect"
+install -D -m 755 "$T/entanglement-admin" "$D/usr/bin/entanglement-admin"
+install -D -m 755 "$T/entanglement-session" "$D/usr/libexec/entanglement-session"
+install -D -m 644 data/entanglement-session@.service "$D/usr/lib/systemd/system/entanglement-session@.service"
+case $FLAVOUR in
+    fedora) install -D -m 644 data/entanglement.pam "$D/etc/pam.d/entanglement" ;;
+    debian) install -D -m 644 data/entanglement.pam.debian "$D/etc/pam.d/entanglement" ;;
+    *) echo "unknown flavour $FLAVOUR" >&2; exit 1 ;;
+esac
+install -D -m 644 data/49-entanglement.rules "$D/usr/share/polkit-1/rules.d/49-entanglement.rules"
+install -D -m 644 data/entanglement.conf "$D/etc/entanglement/entanglement.conf"
+install -D -m 644 data/man/entanglement-connect.1 "$D/usr/share/man/man1/entanglement-connect.1"
+install -D -m 644 data/man/entanglement-admin.8 "$D/usr/share/man/man8/entanglement-admin.8"
+install -D -m 644 data/man/entanglement-agent.8 "$D/usr/share/man/man8/entanglement-agent.8"
+install -D -m 644 data/man/entanglement.conf.5 "$D/usr/share/man/man5/entanglement.conf.5"
+
+# Web access
+install -D -m 755 "$T/entanglement-web" "$D/usr/libexec/entanglement-web"
+install -D -m 644 data/entanglement-web.service "$D/usr/lib/systemd/system/entanglement-web.service"
+install -d -m 755 "$D/usr/share/entanglement/web"
+install -m 644 web/assets/* "$D/usr/share/entanglement/web/"
+
+# Client
+install -D -m 755 "$T/entanglement" "$D/usr/bin/entanglement"
+install -D -m 644 data/io.github.entanglement.Client.desktop "$D/usr/share/applications/io.github.entanglement.Client.desktop"
+install -D -m 644 data/man/entanglement.1 "$D/usr/share/man/man1/entanglement.1"

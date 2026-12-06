@@ -1,0 +1,53 @@
+.TH ENTANGLEMENT.CONF 5 2026-12 "Entanglement 0.1.0" "File Formats"
+.SH NAME
+entanglement.conf \- Entanglement server settings
+.SH SYNOPSIS
+.I /etc/entanglement/entanglement.conf
+.SH DESCRIPTION
+Lines are
+.IR "name " = " value" ;
+.B #
+starts a comment. Settings not in the file have the defaults shown. An
+unknown setting or a bad value makes the whole file be ignored (with a
+message in the log);
+.B entanglement-admin config
+checks it. Changes apply to sessions started afterwards; for the web
+settings, restart
+.BR entanglement-web.service .
+.TP
+.BR max_sessions " = " 25
+The most sessions the server runs at the same time.
+.TP
+.BR disconnected_timeout " = " 0
+End a session when nobody has been connected to it for this many minutes
+(0: keep it until the user logs out).
+.TP
+.BR desktop " = " gnome
+The desktop of new sessions, unless the user asks for another:
+.B gnome
+or
+.BR plasma .
+.TP
+.BR size " = " 1280x800
+The screen size of new sessions, unless the user asks for another.
+.TP
+.BR web_address " = " ::
+.TQ
+.BR web_port " = " 8443
+Where web access (the
+.B entanglement-web
+service) listens.
+.TP
+.BR web_certificate " = " \fIPATH\fR
+.TQ
+.BR web_key " = " \fIPATH\fR
+Its certificate (chain) and key, PEM files it can read. Without them it
+makes a self-signed certificate, which browsers warn about.
+.TP
+.BR ssh_port " = " 22
+Web logins go through this computer's SSH server (as
+.BR "ssh USER@localhost" ),
+so its password and two-factor settings apply; this is its port.
+.SH SEE ALSO
+.BR entanglement-admin (8),
+.BR entanglement-connect (1)

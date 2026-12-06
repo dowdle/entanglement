@@ -1,0 +1,38 @@
+.TH ENTANGLEMENT 1 2026-12 "Entanglement 0.1.0" "User Commands"
+.SH NAME
+entanglement \- connect to your desktop on an Entanglement server
+.SH SYNOPSIS
+.B entanglement
+.RB [ \-\-menu\-key
+.IR KEY ]
+.RI [[ USER @] SERVER [: PORT ]]
+.SH DESCRIPTION
+Connects to your desktop session on an Entanglement server over SSH,
+starting it if needed. It uses the system's
+.BR ssh (1),
+so
+.IR ~/.ssh/config ,
+keys and the SSH agent apply; passwords and new host keys are asked in
+its window. Without a server, it shows its login window.
+.PP
+The session's screen follows the window's size. Sound and the microphone,
+copy and paste of text, and sharing a folder with the session go through
+the same SSH connection.
+.SH OPTIONS
+.TP
+.BI \-\-menu\-key " KEY"
+The key that opens the menu in the remote screen:
+.B F8
+(the default),
+.BR F9 ", " F10 ", " F11 ", " F12 ", " Pause
+or
+.BR None .
+Full screen, resting the pointer at the top edge brings back the title
+bar and its menu too.
+.SH ENVIRONMENT
+.TP
+.B ENTANGLEMENT_TRACE=1
+Log what the client does, for troubleshooting.
+.SH SEE ALSO
+.BR entanglement-connect (1),
+.BR ssh (1)

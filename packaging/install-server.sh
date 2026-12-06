@@ -1,10 +1,11 @@
 #!/bin/bash
 # Installs a built Entanglement server (cargo build --release) on this
-# computer. Run as root from the source tree. Packages will replace this.
+# computer. Run as root from the source tree. (For a lasting install, build
+# packages instead: packaging/build-rpm.sh or packaging/build-deb.sh.)
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 T=target/release
-install -m 755 $T/entanglement-agent $T/entanglement-connect /usr/bin/
+install -m 755 $T/entanglement-agent $T/entanglement-connect $T/entanglement-admin /usr/bin/
 install -D -m 755 $T/entanglement-session /usr/libexec/entanglement-session
 install -m 644 data/entanglement-session@.service /usr/lib/systemd/system/
 # Web access (off until enabled: systemctl enable --now entanglement-web).

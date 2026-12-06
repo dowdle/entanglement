@@ -85,14 +85,42 @@ libgstreamer-plugins-base1.0-dev`) and, for web access, Opus
 libadwaita (1.5 or newer) development files (`gtk4-devel libadwaita-devel`,
 `libgtk-4-dev libadwaita-1-dev`) and GStreamer's (as for the server).
 
-## Installing the server (by hand, until there are packages)
+## Packages
+
+`packaging/build-rpm.sh` (Fedora; first `sudo dnf builddep
+packaging/entanglement.spec`) and `packaging/build-deb.sh` (Debian 13,
+Ubuntu 25.04 or newer; its first lines list the build dependencies, and it
+needs Rust 1.88 or newer, which Debian 13 has only through rustup) build
+three packages each into `target/packages`:
+
+| Package | Contents |
+|---|---|
+| `entanglement-server` | sessions, `entanglement-connect`, `entanglement-admin` |
+| `entanglement-web` | web access (off until `systemctl enable --now entanglement-web`) |
+| `entanglement-client` | the client |
+
+The RPM build is offline once the crates are vendored (the script does
+that) and runs the tests. Removing `entanglement-server` logs everyone out.
+The .deb packages are tested for installing and removing on Debian 13, but
+sessions have only been tried on Fedora so far.
+
+## Administration
+
+`entanglement-admin` lists the sessions (who, which desktop, since when,
+whether anyone is connected), `entanglement-admin end USER` (or `end
+--all`, as root) logs users out, and `entanglement-admin config` checks the
+settings file. Settings are in `/etc/entanglement/entanglement.conf`
+(`man entanglement.conf`); sessions log to the journal (`journalctl -t
+entanglement-session`).
+
+## Installing the server by hand
 
 As root, from the built source tree: `packaging/install-server.sh`. It
 installs:
 
 | File | Purpose |
 |---|---|
-| `/usr/bin/entanglement-agent`, `/usr/bin/entanglement-connect` | |
+| `/usr/bin/entanglement-agent`, `/usr/bin/entanglement-connect`, `/usr/bin/entanglement-admin` | |
 | `/usr/libexec/entanglement-session` | labelled `xdm_exec_t` (SELinux), like a display manager |
 | `/usr/lib/systemd/system/entanglement-session@.service` | one per user's session |
 | `/etc/pam.d/entanglement` | account checks and the session; no password (SSH did that) |

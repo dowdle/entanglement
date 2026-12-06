@@ -1,0 +1,62 @@
+.TH ENTANGLEMENT-CONNECT 1 2026-12 "Entanglement 0.1.0" "User Commands"
+.SH NAME
+entanglement-connect \- start or join your Entanglement desktop session
+.SH SYNOPSIS
+.B entanglement-connect
+.RB [ \-\-desktop
+.IR gnome | plasma ]
+.RB [ \-\-size
+.IR W x H ]
+.br
+.B entanglement-connect
+.BR \-\-socket\-path " | " \-\-status " | " \-\-end
+.SH DESCRIPTION
+Run over SSH, by the Entanglement client or the web access service, on
+the server. It starts the user's GNOME or KDE Plasma session on the
+server if it is not running (through the
+.B entanglement-session@USER.service
+systemd unit), waits for it, then carries the VNC connection over its
+standard input and output, so nothing but SSH is needed. Any VNC viewer
+can connect this way:
+.PP
+.nf
+.RS
+socat TCP\-LISTEN:5900 EXEC:"ssh user@server entanglement\-connect"
+vncviewer localhost::5900
+.RE
+.fi
+.PP
+The session goes on when the connection ends; connecting again joins it.
+.SH OPTIONS
+.TP
+.BI \-\-desktop " D"
+The desktop of a new session:
+.B gnome
+or
+.BR plasma .
+.TP
+.BI \-\-size " W" x H
+The screen size of a new session, like 1600x900.
+.TP
+.B \-\-socket\-path
+Start the session, then print the path of its VNC socket (for
+.BR "ssh \-L" )
+instead of connecting.
+.TP
+.B \-\-status
+Show your session.
+.TP
+.B \-\-end
+Log out of your session. Applications in it are closed.
+.SH FILES
+.TP
+.I /etc/entanglement/entanglement.conf
+The server's settings; see
+.BR entanglement.conf (5).
+.TP
+.I /run/entanglement/sessions/USER
+Each session's state, readable by everyone.
+.SH SEE ALSO
+.BR entanglement (1),
+.BR entanglement-admin (8),
+.BR entanglement.conf (5)
