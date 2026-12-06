@@ -50,7 +50,7 @@ take entanglement-server usr/bin/entanglement-agent usr/bin/entanglement-connect
     usr/share/applications/io.github.entanglement.Agent.desktop usr/share/gnome-shell usr/lib/udev \
     usr/share/man/man1/entanglement-connect.1.gz usr/share/man/man5 usr/share/man/man8
 take entanglement-web usr/libexec/entanglement-web usr/lib/systemd/system/entanglement-web.service usr/share/entanglement
-take entanglement-client usr/bin/entanglement usr/share/applications usr/share/man/man1/entanglement.1.gz
+take entanglement-client usr/bin/entanglement usr/share/applications usr/share/icons usr/share/man/man1/entanglement.1.gz
 left=$(find "$ROOT/all" -type f)
 [ -z "$left" ] || { echo "not in any package: $left" >&2; exit 1; }
 

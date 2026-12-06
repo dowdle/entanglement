@@ -64,6 +64,7 @@ the microphone. Off until enabled: systemctl enable --now entanglement-web
 %package client
 Summary:        Entanglement client: your desktop on an Entanglement server
 Requires:       openssh-clients
+Requires:       hicolor-icon-theme
 Recommends:     pipewire-utils
 Recommends:     bubblewrap
 Recommends:     openssh-server
@@ -166,6 +167,7 @@ fi
 %license LICENSE
 %{_bindir}/entanglement
 %{_datadir}/applications/io.github.entanglement.Client.desktop
+%{_datadir}/icons/hicolor/scalable/apps/io.github.entanglement.Client.svg
 %{_mandir}/man1/entanglement.1*
 
 %changelog

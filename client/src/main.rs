@@ -67,6 +67,11 @@ fn main() -> glib::ExitCode {
         // One window per server: several clients may run at once.
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(move |app| ui::start(app, server.clone(), menu_key.clone()));
+    app.connect_activate(move |app| {
+        // The window icon where the desktop does not take it from the
+        // desktop file (X11).
+        gtk::Window::set_default_icon_name("io.github.entanglement.Client");
+        ui::start(app, server.clone(), menu_key.clone())
+    });
     app.run_with_args(&args[..1])
 }

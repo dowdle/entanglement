@@ -48,4 +48,5 @@ install -m 644 web/assets/* "$D/usr/share/entanglement/web/"
 # Client
 install -D -m 755 "$T/entanglement" "$D/usr/bin/entanglement"
 install -D -m 644 data/io.github.entanglement.Client.desktop "$D/usr/share/applications/io.github.entanglement.Client.desktop"
+install -D -m 644 data/icons/io.github.entanglement.Client.svg "$D/usr/share/icons/hicolor/scalable/apps/io.github.entanglement.Client.svg"
 install -D -m 644 data/man/entanglement.1 "$D/usr/share/man/man1/entanglement.1"
