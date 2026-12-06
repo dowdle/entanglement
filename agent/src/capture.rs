@@ -1,5 +1,6 @@
 //! Reads the desktop's screen from a PipeWire stream (shared-memory BGRx
-//! frames) and publishes each new frame.
+//! frames) and publishes each new frame, and the pointer from the stream's
+//! cursor metadata.
 
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +10,7 @@ use pw::spa;
 use pw::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pw::spa::pod::Pod;
 
-use crate::frame::Frames;
+use crate::frame::{CursorShape, Frames};
 
 /// What the capture thread can be asked to do while it runs.
 enum Request {
@@ -125,13 +126,22 @@ fn run(
         })
         .process(|stream, st| {
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
+            if let Some(c) = buffer.find_meta::<spa::buffer::meta::MetaCursor>()
+                && c.id() != 0
+            {
+                let p = c.position();
+                let shape = c.bitmap().and_then(|b| cursor_shape(b, c.hotspot()));
+                st.frames.move_pointer(p.x, p.y, shape);
+            }
             let datas = buffer.datas_mut();
             let Some(d) = datas.first_mut() else { return };
             let (w, h) = (st.format.size().width as usize, st.format.size().height as usize);
             let chunk = d.chunk();
             let (size, offset, stride) = (chunk.size() as usize, chunk.offset() as usize, chunk.stride() as usize);
-            // An empty chunk carries only cursor or other metadata.
-            if size == 0 || w == 0 || h == 0 {
+            // A buffer that carries only the pointer: an empty chunk
+            // (Mutter), or one marked corrupted whose pixels are an older
+            // picture (KWin).
+            if size == 0 || w == 0 || h == 0 || chunk.flags().contains(spa::buffer::ChunkFlags::CORRUPTED) {
                 return;
             }
             let stride = if stride == 0 { w * 4 } else { stride };
@@ -149,7 +159,8 @@ fn run(
         .register()?;
 
     let bytes = format_pod(width, height, exact)?;
-    let mut params = [Pod::from_bytes(&bytes).unwrap()];
+    let meta = cursor_meta_pod()?;
+    let mut params = [Pod::from_bytes(&bytes).unwrap(), Pod::from_bytes(&meta).unwrap()];
     stream.connect(
         spa::utils::Direction::Input,
         Some(node),
@@ -186,12 +197,14 @@ fn run(
                     };
                     unsafe { pw::sys::pw_stream_update_properties(stream.as_raw_ptr(), &props.as_raw().dict) };
                     let bytes = format_pod(width, height, false)?;
+                    let meta = cursor_meta_pod()?;
                     let pod = Pod::from_bytes(&bytes).ok_or_else(|| anyhow::anyhow!("bad format"))?;
+                    let meta = Pod::from_bytes(&meta).ok_or_else(|| anyhow::anyhow!("bad format"))?;
                     Ok(stream.connect(
                         spa::utils::Direction::Input,
                         Some(node),
                         pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
-                        &mut [pod],
+                        &mut [pod, meta],
                     )?)
                 });
                 match result {
@@ -206,6 +219,70 @@ fn run(
     });
     mainloop.run();
     anyhow::bail!("the screen stream ended")
+}
+
+/// The pointer's picture from the cursor metadata, as premultiplied RGBA
+/// (what Mutter and KWin send; other byte orders are put in order).
+fn cursor_shape(b: &spa::buffer::meta::MetaBitmap, hot: spa::utils::Point) -> Option<CursorShape> {
+    let size = b.size();
+    let (w, h) = (size.width as usize, size.height as usize);
+    // A bitmap of size 0 says "no change"; a cursor that is hidden comes
+    // as a transparent picture.
+    if w == 0 || h == 0 || w > 1024 || h > 1024 {
+        return None;
+    }
+    let data = b.bitmap_data()?;
+    let stride = b.stride().unsigned_abs() as usize;
+    if stride < w * 4 || data.len() < stride * (h - 1) + w * 4 {
+        return None;
+    }
+    // Where R, G, B and A are in each pixel.
+    let order: [usize; 4] = match b.format() {
+        VideoFormat::RGBA => [0, 1, 2, 3],
+        VideoFormat::BGRA => [2, 1, 0, 3],
+        VideoFormat::ARGB => [1, 2, 3, 0],
+        VideoFormat::ABGR => [3, 2, 1, 0],
+        f => {
+            eprintln!("capture: pointer picture in an unknown format {f:?}");
+            return None;
+        }
+    };
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for p in data[y * stride..y * stride + w * 4].as_chunks::<4>().0 {
+            rgba.extend(order.map(|i| p[i]));
+        }
+    }
+    let clamp = |v: i32, max: usize| (v.max(0) as usize).min(max - 1);
+    Some(CursorShape { width: w, height: h, hot_x: clamp(hot.x, w), hot_y: clamp(hot.y, h), rgba })
+}
+
+/// Size of the cursor metadata for a `w`×`h` pointer picture.
+const fn cursor_meta_size(w: usize, h: usize) -> i32 {
+    (std::mem::size_of::<spa::sys::spa_meta_cursor>() + std::mem::size_of::<spa::sys::spa_meta_bitmap>() + w * h * 4) as i32
+}
+
+/// Asks for the pointer as metadata in the buffers (pictures up to
+/// 1024×1024).
+fn cursor_meta_pod() -> Result<Vec<u8>> {
+    use spa::pod::{ChoiceValue, Object, Property, PropertyFlags, Value};
+    use spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Id};
+    let meta = Object {
+        type_: spa::sys::SPA_TYPE_OBJECT_ParamMeta,
+        id: spa::sys::SPA_PARAM_Meta,
+        properties: vec![
+            Property { key: spa::sys::SPA_PARAM_META_type, flags: PropertyFlags::empty(), value: Value::Id(Id(spa::sys::SPA_META_Cursor)) },
+            Property {
+                key: spa::sys::SPA_PARAM_META_size,
+                flags: PropertyFlags::empty(),
+                value: Value::Choice(ChoiceValue::Int(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Range { default: cursor_meta_size(64, 64), min: cursor_meta_size(1, 1), max: cursor_meta_size(1024, 1024) },
+                ))),
+            },
+        ],
+    };
+    Ok(spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(meta))?.0.into_inner())
 }
 
 /// The formats the agent takes: BGRx or BGRA at `width`×`height` (only that

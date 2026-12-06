@@ -21,8 +21,8 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   Shift), using an application, disconnecting and reconnecting to the
   unchanged session. Under 1 % CPU and 60 MB for the agent; a full
   1280×800 screen is about 0.7 MB, small changes a few hundred bytes.
-- Left for later stages: the pointer drawn into the picture (a VNC cursor
-  shape would feel faster), changing the screen size (done in stage 4), JPEG/H.264
+- Left for later stages: the pointer drawn into the picture (done in
+  stage 4: a cursor shape), changing the screen size (done in stage 4), JPEG/H.264
   for photo-like content (stage 7), libei input (with Plasma, stage 3).
 - Watch: in the very first test the pointer once landed at the left edge
   instead of where it was sent; it did not happen again in later tests.
@@ -54,8 +54,8 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
 ## 3. KDE Plasma — done 2026-12-05
 - The agent picks its backend from `XDG_CURRENT_DESKTOP`. On Plasma it
   talks to KWin's Wayland socket (found in the user's systemd environment):
-  the screen from `zkde_screencast_unstable_v1` (PipeWire, the pointer drawn
-  in), input through `org_kde_kwin_fake_input`. KWin runs with its virtual
+  the screen from `zkde_screencast_unstable_v1` (PipeWire; the pointer as
+  metadata since stage 4), input through `org_kde_kwin_fake_input`. KWin runs with its virtual
   backend at the session size.
 - VNC sends key symbols, KWin wants key codes: the agent turns one into the
   other with the session's own keyboard layout (the XKB keymap KWin gives
@@ -132,8 +132,23 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     again (10 times a second) when the answer differs.
   - Tested with TigerVNC and the client (window ↔ full screen) on both
     desktops.
-- Next: the remote pointer drawn locally (cursor shape as metadata) so it
-  does not lag; only the changed part of the picture uploaded.
+- The remote pointer is drawn by the viewer, where its own pointer is, so
+  it does not lag. Mutter (cursor-mode 2) and KWin (pointer mode 4) put
+  the pointer in the PipeWire buffers as metadata (place and picture);
+  the agent sends the picture as Cursor With Alpha (-314, premultiplied
+  RGBA) or Cursor (-239, 1-bit mask), and draws the pointer into the
+  picture itself for viewers that take neither. The client makes it its
+  GTK cursor over the screen. KWin's pointer-only buffers hold an older
+  picture, marked corrupted: they must be skipped, or the screen jumps
+  back. Tested on both desktops with TigerVNC, a raw-only viewer and the
+  client (arrow, then the text cursor over GNOME's search field).
+- Only the changed areas of the picture go to the graphics card
+  (GdkMemoryTextureBuilder with the previous texture and an update region;
+  past 64 areas, the area around them all). The client needs GTK 4.16.
+  Checked against a raw capture after typing in KRunner.
+- Left: HiDPI clients (the pointer picture is in the session's pixels and
+  would show at twice its size on a 2× screen); the pointer picture is not
+  scaled when the session is scaled down to fit the window.
 
 ## 5. Sound
 - Playback and microphone through the SSH connection (PipeWire's

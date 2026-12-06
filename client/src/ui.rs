@@ -50,6 +50,9 @@ struct Viewer {
     toasts: adw::ToastOverlay,
     /// The remote screen's size in pixels.
     size: Rc<Cell<(usize, usize)>>,
+    /// The picture shown: the next one is built on it, so only the
+    /// changed areas are uploaded to the graphics card.
+    texture: RefCell<Option<gdk::Texture>>,
 }
 
 pub struct Ui {
@@ -317,6 +320,11 @@ impl Ui {
                     v.refresh(c);
                 }
             }
+            Event::Cursor(c) => {
+                if let Some(v) = &*self.viewer.borrow() {
+                    v.set_cursor(&c);
+                }
+            }
             Event::Bell => {
                 if let Some(v) = &*self.viewer.borrow() {
                     v.picture.error_bell();
@@ -428,8 +436,9 @@ impl Ui {
         picture.set_focusable(true);
         picture.set_hexpand(true);
         picture.set_vexpand(true);
-        // The remote pointer is drawn in the picture.
-        picture.set_cursor_from_name(Some("none"));
+        // The remote pointer's picture replaces this one once the server
+        // sends it.
+        picture.set_cursor_from_name(Some("default"));
 
         let (key_name, key_sym) = MENU_KEYS[self.menu_key.get()];
         let menu = gio::Menu::new();
@@ -502,7 +511,7 @@ impl Ui {
             });
         }
 
-        let v = Viewer { window: window.clone(), picture: picture.clone(), popover, toasts, size };
+        let v = Viewer { window: window.clone(), picture: picture.clone(), popover, toasts, size, texture: RefCell::new(None) };
         v.refresh(&conn);
         *self.viewer.borrow_mut() = Some(v);
         if full {
@@ -615,12 +624,51 @@ impl Ui {
 }
 
 impl Viewer {
+    /// Shows the remote pointer's picture as the pointer over the screen.
+    fn set_cursor(&self, c: &crate::rfb::PointerShape) {
+        if trace() {
+            eprintln!("pointer picture {}×{}, hot spot {},{}", c.width, c.height, c.hot_x, c.hot_y);
+        }
+        if c.width == 0 || c.height == 0 || c.rgba.chunks(4).all(|p| p[3] == 0) {
+            self.picture.set_cursor_from_name(Some("none"));
+            return;
+        }
+        let bytes = glib::Bytes::from(&c.rgba[..]);
+        let texture = gdk::MemoryTexture::new(
+            c.width as i32,
+            c.height as i32,
+            gdk::MemoryFormat::R8g8b8a8Premultiplied,
+            &bytes,
+            c.width * 4,
+        );
+        let cursor = gdk::Cursor::from_texture(&texture, c.hot_x as i32, c.hot_y as i32, None);
+        self.picture.set_cursor(Some(&cursor));
+    }
+
     fn refresh(&self, conn: &Connection) {
-        let (w, h, data) = conn.take_frame();
-        let bytes = glib::Bytes::from_owned(data);
-        let texture = gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::B8g8r8a8, &bytes, w * 4);
+        let f = conn.take_frame();
+        if f.dirty.is_empty() && self.size.get() == (f.width, f.height) {
+            return;
+        }
+        let b = gdk::MemoryTextureBuilder::new();
+        b.set_bytes(Some(&glib::Bytes::from_owned(f.data)));
+        b.set_width(f.width as i32);
+        b.set_height(f.height as i32);
+        b.set_stride(f.width * 4);
+        b.set_format(gdk::MemoryFormat::B8g8r8a8);
+        let old = self.texture.borrow_mut().take();
+        if let Some(old) = old.filter(|t| (t.width() as usize, t.height() as usize) == (f.width, f.height)) {
+            let region = gdk::cairo::Region::create();
+            for &(x, y, w, h) in &f.dirty {
+                let _ = region.union_rectangle(&gdk::cairo::RectangleInt::new(x as i32, y as i32, w as i32, h as i32));
+            }
+            b.set_update_texture(Some(&old));
+            b.set_update_region(Some(&region));
+        }
+        let texture = b.build();
         self.picture.set_paintable(Some(&texture));
-        self.size.set((w, h));
+        *self.texture.borrow_mut() = Some(texture);
+        self.size.set((f.width, f.height));
     }
 }
 

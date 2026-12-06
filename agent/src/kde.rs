@@ -26,6 +26,10 @@ use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_stream_uns
 use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1 as Screencast;
 
 use crate::input::{Axis, Input};
+
+/// The pointer comes as metadata of the stream (zkde_screencast's pointer
+/// mode 4), and viewers draw it.
+const POINTER: u32 = 4;
 use crate::keymap::KeyTable;
 
 pub struct Session {
@@ -247,7 +251,7 @@ impl Session {
         if let Err(e) = set_mode(&socket, width, height) {
             eprintln!("cannot set KWin's screen to {width}×{height}: {e:#}");
         }
-        let first = sc.stream_output(&output, 2 /* pointer drawn into the picture */, &qh, ());
+        let first = sc.stream_output(&output, POINTER, &qh, ());
         *st.current.lock().unwrap() = Some(first);
         let t0 = Instant::now();
         while st.node.is_none() && st.failed.is_none() {
@@ -302,7 +306,7 @@ impl crate::rfb::Resize for Resizer {
         set_mode(&s.socket, width.div_ceil(8) * 8, height)?;
         // A region stream of the new size; then the capture moves to it and
         // the old stream is closed.
-        let stream = s.screencast.stream_region(0, 0, width, height, 1.0, 2, &s.qh, ());
+        let stream = s.screencast.stream_region(0, 0, width, height, 1.0, POINTER, &s.qh, ());
         s.conn.flush()?;
         let node = match s.nodes.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok(node)) => node,

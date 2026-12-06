@@ -43,6 +43,11 @@ xdotool):
   through `socat` + `ssh alice@localhost entanglement-connect` (`VUSER=bob`
   for bob; arguments after `connect` go to entanglement-connect, like
   `--desktop plasma`; `tunnel` for an `ssh -L` to a running agent, `stop`
-  to close); screenshots with `xwd`, input with `xdotool`.
+  to close); screenshots with `xwd`, input with `xdotool` (root-window
+  coordinates: a half-size screenshot's ×2).
+- `vm/cursor-shot.py` (copy it to `~/cursor-shot.py` the same way): a
+  screenshot of `:5` with the pointer in it (`xwd` leaves it out, and the
+  pointer is TigerVNC's own, from the shape the agent sends):
+  `DISPLAY=:5 ~/cursor-shot.py /tmp/shot.png [50%]`.
 - The server is installed in the VM with `sudo packaging/install-server.sh`
   (from `~/entanglement`). `dev` can SSH to `alice` and `bob` with its key.

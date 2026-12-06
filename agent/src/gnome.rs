@@ -53,7 +53,7 @@ impl Session {
         let sc = Proxy::new(&conn, SC, sc_path, format!("{SC}.Session"))?;
 
         let mut opts: HashMap<&str, Value> = HashMap::new();
-        opts.insert("cursor-mode", Value::from(1u32)); // drawn into the frames
+        opts.insert("cursor-mode", Value::from(2u32)); // as metadata: viewers draw it
         opts.insert("is-platform", Value::from(true));
         let stream_path: OwnedObjectPath = sc.call("RecordVirtual", &(opts,))?;
         let stream = Proxy::new(&conn, SC, stream_path.clone(), format!("{SC}.Stream"))?;

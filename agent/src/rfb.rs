@@ -7,6 +7,11 @@
 //! Each viewer gets two threads: one reads its messages (input, update
 //! requests, format changes), the other sends screen updates. Only the
 //! 64×64 tiles that changed since the last update are sent.
+//!
+//! The pointer is not in the picture: viewers get its shape (Cursor With
+//! Alpha, or the older Cursor with a 1-bit mask) and draw it themselves,
+//! where their own pointer is. For viewers that can do neither, the agent
+//! draws it into the picture it sends them.
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -15,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use crate::frame::{Frame, Frames};
+use crate::frame::{CursorShape, Frame, Frames};
 use crate::input::{Input, VncInput};
 use crate::pixel::PixelFormat;
 use crate::zrle;
@@ -24,6 +29,8 @@ const ENC_RAW: i32 = 0;
 const ENC_ZRLE: i32 = 16;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_EXT_DESKTOP_SIZE: i32 = -308;
+const ENC_CURSOR: i32 = -239;
+const ENC_CURSOR_ALPHA: i32 = -314;
 
 /// Screen sizes a viewer may ask for.
 const MIN_SIZE: (usize, usize) = (320, 200);
@@ -119,6 +126,12 @@ struct Shared {
 impl Shared {
     fn encoding(&self) -> i32 {
         self.encodings.iter().copied().find(|e| matches!(*e, ENC_RAW | ENC_ZRLE)).unwrap_or(ENC_RAW)
+    }
+
+    /// How this viewer takes the pointer's shape (None: it is drawn into
+    /// the picture).
+    fn cursor_encoding(&self) -> Option<i32> {
+        [ENC_CURSOR_ALPHA, ENC_CURSOR].into_iter().find(|e| self.encodings.contains(e))
     }
 }
 
@@ -315,9 +328,12 @@ fn read_messages(
 fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, mut width: usize, mut height: usize) -> Result<()> {
     let mut zrle = zrle::Encoder::new();
     let mut sent: Option<Arc<Frame>> = None;
+    // The pointer as last sent: its serial (drawn into the picture) and
+    // its shape's serial.
+    let (mut sent_pointer, mut sent_shape) = (0, 0);
     let mut out = Vec::new();
     loop {
-        let (request, format, encoding, desktop_size, ext, announce, refused, asked) = {
+        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked) = {
             let mut s = shared.lock().unwrap();
             if s.gone {
                 return Ok(());
@@ -327,6 +343,7 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
                 s.request,
                 s.format,
                 s.encoding(),
+                s.cursor_encoding(),
                 s.encodings.contains(&ENC_DESKTOP_SIZE),
                 ext,
                 ext && !s.announced,
@@ -363,25 +380,36 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
         // This viewer's size request, now done.
         let answered = asked.is_some_and(|(w, h, _)| (w, h) == (frame.width, frame.height));
 
+        let pointer = server.frames.pointer();
+        let shape_due = cursor_enc.is_some() && pointer.shape.is_some() && pointer.shape_serial != sent_shape;
+        let drawn = cursor_enc.is_none() && pointer.shape.is_some();
+        let pointer_moved = drawn && pointer.serial != sent_pointer;
         let rects = match &sent {
             Some(old) if request.incremental && !new_size => {
-                if old.serial == frame.serial && !announce && !answered {
+                if old.serial == frame.serial && !pointer_moved && !shape_due && !announce && !answered {
                     server.frames.wait(frame.serial, Duration::from_millis(30));
                     continue;
                 }
-                changed_areas(old, &frame)
+                None
             }
-            _ => vec![(0, 0, frame.width, frame.height)],
+            _ => Some(vec![(0, 0, frame.width, frame.height)]),
         };
+        let frame = if drawn { Arc::new(pointer.draw_into(&frame)) } else { frame };
+        let rects = rects.unwrap_or_else(|| changed_areas(sent.as_ref().unwrap(), &frame));
+        sent_pointer = pointer.serial;
         let size_rect = new_size || announce || answered;
-        if rects.is_empty() && !size_rect {
+        if rects.is_empty() && !size_rect && !shape_due {
             sent = Some(frame);
             continue;
         }
 
         out.clear();
         out.extend_from_slice(&[0, 0]);
-        out.extend_from_slice(&((rects.len() + size_rect as usize) as u16).to_be_bytes());
+        out.extend_from_slice(&((rects.len() + size_rect as usize + shape_due as usize) as u16).to_be_bytes());
+        if shape_due && let (Some(shape), Some(enc)) = (&pointer.shape, cursor_enc) {
+            cursor_rect(&mut out, shape, enc, &format);
+            sent_shape = pointer.shape_serial;
+        }
         if size_rect {
             if ext {
                 ext_size_rect(&mut out, if answered { 1 } else { 0 }, 0, frame.width, frame.height);
@@ -417,6 +445,33 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
         }
         conn.write_all(&out)?;
         sent = Some(frame);
+    }
+}
+
+/// The pointer's shape. Cursor With Alpha: premultiplied RGBA after an
+/// encoding (raw); Cursor: pixels in the viewer's format, then a mask of
+/// the pixels that are drawn (one bit each, rows rounded up to bytes).
+fn cursor_rect(out: &mut Vec<u8>, c: &CursorShape, encoding: i32, format: &PixelFormat) {
+    rect_header(out, c.hot_x, c.hot_y, c.width, c.height, encoding);
+    if encoding == ENC_CURSOR_ALPHA {
+        out.extend_from_slice(&ENC_RAW.to_be_bytes());
+        out.extend_from_slice(&c.rgba);
+        return;
+    }
+    let px = c.rgba.as_chunks::<4>().0;
+    for p in px {
+        let un = |v: u8| if p[3] == 0 { 0 } else { (v as u32 * 255 / p[3] as u32).min(255) };
+        format.put(un(p[0]) << 16 | un(p[1]) << 8 | un(p[2]), out);
+    }
+    let row = c.width.div_ceil(8);
+    for y in 0..c.height {
+        let mut bits = vec![0u8; row];
+        for x in 0..c.width {
+            if px[y * c.width + x][3] >= 128 {
+                bits[x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+        out.extend_from_slice(&bits);
     }
 }
 
@@ -472,6 +527,26 @@ mod tests {
     fn frame(w: usize, h: usize, serial: u64, f: impl Fn(usize, usize) -> u32) -> Frame {
         let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| f(x, y)).collect();
         Frame { width: w, height: h, pixels, serial }
+    }
+
+    #[test]
+    fn sends_the_pointer_shape() {
+        // 9×1, so the mask needs two bytes: opaque red, then transparent,
+        // then half-transparent white (premultiplied 128).
+        let mut rgba = vec![255, 0, 0, 255, 0, 0, 0, 0];
+        rgba.extend([128, 128, 128, 128].repeat(7));
+        let c = CursorShape { width: 9, height: 1, hot_x: 2, hot_y: 0, rgba };
+        let mut out = Vec::new();
+        cursor_rect(&mut out, &c, ENC_CURSOR_ALPHA, &PixelFormat::NATIVE);
+        assert_eq!(&out[..12], &[0, 2, 0, 0, 0, 9, 0, 1, 0xff, 0xff, 0xfe, 0xc6]);
+        assert_eq!(&out[12..16], &[0, 0, 0, 0]);
+        assert_eq!(out.len(), 16 + 9 * 4);
+        out.clear();
+        cursor_rect(&mut out, &c, ENC_CURSOR, &PixelFormat::NATIVE);
+        // Native pixels are B, G, R, 0; un-premultiplied white is 255.
+        assert_eq!(&out[12..20], &[0, 0, 255, 0, 0, 0, 0, 0]);
+        assert_eq!(&out[20..24], &[255, 255, 255, 0]);
+        assert_eq!(&out[12 + 9 * 4..], &[0b1011_1111, 0b1000_0000]);
     }
 
     #[test]

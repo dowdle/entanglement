@@ -34,9 +34,20 @@ pub enum Event {
     ResizeRefused(u16),
     /// The screen changed (call `Connection::take_frame`).
     Update,
+    /// The remote pointer looks different.
+    Cursor(rfb::PointerShape),
     Bell,
     /// The connection ended, with the reason when it is an error.
     Closed(Option<String>),
+}
+
+/// A copy of the remote screen (BGRA).
+pub struct Frame {
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<u8>,
+    /// What changed since the previous frame (x, y, w, h).
+    pub dirty: Vec<(usize, usize, usize, usize)>,
 }
 
 /// Where to connect: `server` is `host`, `host:port` or `[address]:port`.
@@ -287,11 +298,13 @@ impl Connection {
         (fb.width, fb.height)
     }
 
-    /// The current screen (and lets the next change be announced).
-    pub fn take_frame(&self) -> (usize, usize, Vec<u8>) {
+    /// The current screen and the areas changed since the last call (and
+    /// lets the next change be announced).
+    pub fn take_frame(&self) -> Frame {
         self.pending.store(false, Ordering::Release);
-        let fb = self.fb.lock().unwrap();
-        (fb.width, fb.height, fb.data.clone())
+        let mut fb = self.fb.lock().unwrap();
+        let dirty = std::mem::take(&mut fb.dirty);
+        Frame { width: fb.width, height: fb.height, data: fb.data.clone(), dirty }
     }
 
     /// Closes the connection; the session goes on on the server.
@@ -362,7 +375,10 @@ fn reader(
     let mut zrle = ZrleDecoder::default();
     loop {
         match rfb::read_message(&mut r, fb, &mut zrle)? {
-            ServerMessage::Update { resized, size_reply } => {
+            ServerMessage::Update { resized, size_reply, cursor } => {
+                if let Some(c) = cursor {
+                    let _ = tx.send_blocking(Event::Cursor(c));
+                }
                 if let Some((reason, status)) = size_reply {
                     resizable.store(true, Ordering::Relaxed);
                     if reason == 1 && status != 0 {

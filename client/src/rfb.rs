@@ -14,6 +14,7 @@ const ENC_RAW: i32 = 0;
 const ENC_ZRLE: i32 = 16;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_EXT_DESKTOP_SIZE: i32 = -308;
+const ENC_CURSOR_ALPHA: i32 = -314;
 const TILE: usize = 64;
 
 /// The remote screen: 4 bytes per pixel, blue, green, red, alpha (255).
@@ -21,7 +22,12 @@ pub struct Framebuffer {
     pub width: usize,
     pub height: usize,
     pub data: Vec<u8>,
+    /// The areas changed since the picture was last shown (x, y, w, h).
+    pub dirty: Vec<(usize, usize, usize, usize)>,
 }
+
+/// Past this many changed areas, the area around them all is used.
+const MAX_DIRTY: usize = 64;
 
 impl Framebuffer {
     pub fn new(width: usize, height: usize) -> Framebuffer {
@@ -29,7 +35,18 @@ impl Framebuffer {
         for px in data.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
-        Framebuffer { width, height, data }
+        Framebuffer { width, height, data, dirty: vec![(0, 0, width, height)] }
+    }
+
+    fn mark(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        self.dirty.push((x, y, w, h));
+        if self.dirty.len() > MAX_DIRTY {
+            let x0 = self.dirty.iter().map(|r| r.0).min().unwrap();
+            let y0 = self.dirty.iter().map(|r| r.1).min().unwrap();
+            let x1 = self.dirty.iter().map(|r| r.0 + r.2).max().unwrap();
+            let y1 = self.dirty.iter().map(|r| r.1 + r.3).max().unwrap();
+            self.dirty = vec![(x0, y0, x1 - x0, y1 - y0)];
+        }
     }
 
     /// Copies `w`×`h` BGRA pixels to (x, y).
@@ -41,6 +58,7 @@ impl Framebuffer {
             let dst = ((y + row) * self.width + x) * 4;
             self.data[dst..dst + w * 4].copy_from_slice(&pixels[row * w * 4..(row + 1) * w * 4]);
         }
+        self.mark(x, y, w, h);
         Ok(())
     }
 }
@@ -125,7 +143,7 @@ pub fn setup(width: usize, height: usize) -> Vec<u8> {
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&[16, 8, 0, 0, 0, 0]);
-    let encodings = [ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE];
+    let encodings = [ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA];
     m.extend_from_slice(&[2, 0]);
     m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
     for e in encodings {
@@ -169,11 +187,25 @@ pub fn pointer_event(mask: u8, x: u16, y: u16) -> Vec<u8> {
     m
 }
 
+/// The remote pointer's picture, drawn by the client where its own
+/// pointer is.
+#[derive(Debug, PartialEq)]
+pub struct PointerShape {
+    pub width: usize,
+    pub height: usize,
+    /// The pixel that points.
+    pub hot_x: usize,
+    pub hot_y: usize,
+    /// R, G, B, A, colours premultiplied by alpha.
+    pub rgba: Vec<u8>,
+}
+
 pub enum ServerMessage {
     /// The screen changed (and maybe its size). `size_reply`: the server
     /// can resize the screen, and this is its word on it (reason, status;
     /// reason 1 answers this client's request, status 0 is done).
-    Update { resized: bool, size_reply: Option<(u16, u16)> },
+    /// `cursor`: the pointer looks different.
+    Update { resized: bool, size_reply: Option<(u16, u16)>, cursor: Option<PointerShape> },
     Bell,
     /// The server's clipboard (used from stage 6).
     #[allow(dead_code)]
@@ -190,6 +222,7 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
             let n = read_u16(r)?;
             let mut resized = false;
             let mut size_reply = None;
+            let mut cursor = None;
             for _ in 0..n {
                 let x = read_u16(r)? as usize;
                 let y = read_u16(r)? as usize;
@@ -229,10 +262,22 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
                             resized = true;
                         }
                     }
+                    ENC_CURSOR_ALPHA => {
+                        // x, y: the hot spot; then how the pixels are sent.
+                        let enc = read_u32(r)? as i32;
+                        if enc != ENC_RAW {
+                            bail!("the server sent the pointer in an encoding this client did not ask for ({enc})");
+                        }
+                        if w > 1024 || h > 1024 {
+                            bail!("the server sent a pointer picture that is too large");
+                        }
+                        let rgba = read_vec(r, w * h * 4)?;
+                        cursor = Some(PointerShape { width: w, height: h, hot_x: x.min(w.saturating_sub(1)), hot_y: y.min(h.saturating_sub(1)), rgba });
+                    }
                     e => bail!("the server sent an update this client did not ask for (encoding {e})"),
                 }
             }
-            Ok(ServerMessage::Update { resized, size_reply })
+            Ok(ServerMessage::Update { resized, size_reply, cursor })
         }
         1 => {
             read_u8(r)?;
@@ -445,10 +490,37 @@ mod tests {
         msg.extend([2, 128, 1, 224, 0, 0, 0, 0]);
         let fb = Mutex::new(Framebuffer::new(400, 300));
         let m = read_message(&mut &msg[..], &fb, &mut ZrleDecoder::default()).unwrap();
-        assert!(matches!(m, ServerMessage::Update { resized: true, size_reply: Some((1, 0)) }));
+        assert!(matches!(m, ServerMessage::Update { resized: true, size_reply: Some((1, 0)), cursor: None }));
         let f = fb.lock().unwrap();
         assert_eq!((f.width, f.height), (640, 480));
         assert_eq!(set_desktop_size(640, 480).len(), 8 + 16);
+    }
+
+    #[test]
+    fn tracks_changed_areas() {
+        let mut fb = Framebuffer::new(100, 100);
+        assert_eq!(std::mem::take(&mut fb.dirty), [(0, 0, 100, 100)]);
+        fb.put(10, 20, 2, 1, &[0; 8]).unwrap();
+        assert_eq!(fb.dirty, [(10, 20, 2, 1)]);
+        fb.dirty.clear();
+        for i in 0..=MAX_DIRTY {
+            fb.put(i % 90, 5 + i % 7, 1, 1, &[0; 4]).unwrap();
+        }
+        // Too many: one area around them all.
+        assert_eq!(fb.dirty, [(0, 5, 65, 7)]);
+    }
+
+    #[test]
+    fn pointer_shape() {
+        let mut msg = vec![0, 0, 0, 1];
+        msg.extend([0, 1, 0, 0, 0, 2, 0, 1]); // hot spot 1,0; 2×1
+        msg.extend((-314i32).to_be_bytes());
+        msg.extend(0i32.to_be_bytes()); // raw
+        msg.extend([255, 0, 0, 255, 0, 0, 0, 0]);
+        let fb = Mutex::new(Framebuffer::new(4, 4));
+        let m = read_message(&mut &msg[..], &fb, &mut ZrleDecoder::default()).unwrap();
+        let ServerMessage::Update { cursor: Some(c), resized: false, .. } = m else { panic!("no pointer shape") };
+        assert_eq!(c, PointerShape { width: 2, height: 1, hot_x: 1, hot_y: 0, rgba: vec![255, 0, 0, 255, 0, 0, 0, 0] });
     }
 
     #[test]
@@ -476,7 +548,7 @@ mod tests {
         let fb = Mutex::new(Framebuffer::new(2, 1));
         assert!(matches!(
             read_message(&mut r, &fb, &mut ZrleDecoder::default()).unwrap(),
-            ServerMessage::Update { resized: false, size_reply: None }
+            ServerMessage::Update { resized: false, size_reply: None, cursor: None }
         ));
         assert_eq!(fb.lock().unwrap().data, [0, 0, 0, 255, 1, 2, 3, 255]);
     }

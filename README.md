@@ -58,7 +58,8 @@ See [ROADMAP.md](ROADMAP.md).
   compositor as a PipeWire stream (Mutter's ScreenCast API on GNOME, KWin's
   screencast protocol on Plasma), sends it as VNC, and feeds keyboard and
   mouse back through libei. It resizes the virtual monitor to fit the
-  client's window. It is the only part that knows GNOME from Plasma.
+  client's window, and sends the pointer's shape so viewers draw it
+  without lag. It is the only part that knows GNOME from Plasma.
 - **Client:** a GTK4 login window that opens the SSH connection and shows
   the desktop. Later, a browser client (noVNC) behind an HTTPS login.
 
@@ -72,8 +73,9 @@ cargo build --release -p entanglement-client    # only the client
 The server needs Rust, the PipeWire development files (`pipewire-devel` on
 Fedora, `libpipewire-0.3-dev` on Debian/Ubuntu), clang (for the PipeWire
 bindings), the PAM development files (`pam-devel`, `libpam0g-dev`) and
-`libxkbcommon-devel`. The client needs the GTK 4 and libadwaita development
-files (`gtk4-devel libadwaita-devel`, `libgtk-4-dev libadwaita-1-dev`).
+`libxkbcommon-devel`. The client needs the GTK 4 (4.16 or newer) and
+libadwaita (1.5 or newer) development files (`gtk4-devel libadwaita-devel`,
+`libgtk-4-dev libadwaita-1-dev`).
 
 ## Installing the server (by hand, until there are packages)
 
