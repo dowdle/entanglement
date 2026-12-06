@@ -13,6 +13,7 @@ use flate2::{Decompress, FlushDecompress};
 const ENC_RAW: i32 = 0;
 const ENC_ZRLE: i32 = 16;
 const ENC_DESKTOP_SIZE: i32 = -223;
+const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 const TILE: usize = 64;
 
 /// The remote screen: 4 bytes per pixel, blue, green, red, alpha (255).
@@ -124,7 +125,7 @@ pub fn setup(width: usize, height: usize) -> Vec<u8> {
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&[16, 8, 0, 0, 0, 0]);
-    let encodings = [ENC_ZRLE, ENC_RAW, ENC_DESKTOP_SIZE];
+    let encodings = [ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE];
     m.extend_from_slice(&[2, 0]);
     m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
     for e in encodings {
@@ -138,6 +139,20 @@ pub fn update_request(incremental: bool, width: usize, height: usize) -> Vec<u8>
     let mut m = vec![3, incremental as u8, 0, 0, 0, 0];
     m.extend_from_slice(&(width as u16).to_be_bytes());
     m.extend_from_slice(&(height as u16).to_be_bytes());
+    m
+}
+
+/// SetDesktopSize: one screen of `width`×`height`.
+pub fn set_desktop_size(width: u16, height: u16) -> Vec<u8> {
+    let mut m = vec![251, 0];
+    m.extend_from_slice(&width.to_be_bytes());
+    m.extend_from_slice(&height.to_be_bytes());
+    m.extend_from_slice(&[1, 0]);
+    m.extend_from_slice(&0u32.to_be_bytes()); // screen id
+    m.extend_from_slice(&[0, 0, 0, 0]); // at 0, 0
+    m.extend_from_slice(&width.to_be_bytes());
+    m.extend_from_slice(&height.to_be_bytes());
+    m.extend_from_slice(&0u32.to_be_bytes()); // flags
     m
 }
 
@@ -155,8 +170,10 @@ pub fn pointer_event(mask: u8, x: u16, y: u16) -> Vec<u8> {
 }
 
 pub enum ServerMessage {
-    /// The screen changed (and maybe its size).
-    Update { resized: bool },
+    /// The screen changed (and maybe its size). `size_reply`: the server
+    /// can resize the screen, and this is its word on it (reason, status;
+    /// reason 1 answers this client's request, status 0 is done).
+    Update { resized: bool, size_reply: Option<(u16, u16)> },
     Bell,
     /// The server's clipboard (used from stage 6).
     #[allow(dead_code)]
@@ -172,6 +189,7 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
             read_u8(r)?;
             let n = read_u16(r)?;
             let mut resized = false;
+            let mut size_reply = None;
             for _ in 0..n {
                 let x = read_u16(r)? as usize;
                 let y = read_u16(r)? as usize;
@@ -199,10 +217,22 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
                         *fb.lock().unwrap() = Framebuffer::new(w, h);
                         resized = true;
                     }
+                    ENC_EXT_DESKTOP_SIZE => {
+                        // x is the reason, y the status; then the screens.
+                        let screens = read_u8(r)? as usize;
+                        read_vec(r, 3 + screens * 16)?;
+                        let (reason, status) = (x as u16, y as u16);
+                        size_reply = Some((reason, status));
+                        let mut f = fb.lock().unwrap();
+                        if status == 0 && (f.width, f.height) != (w, h) {
+                            *f = Framebuffer::new(w, h);
+                            resized = true;
+                        }
+                    }
                     e => bail!("the server sent an update this client did not ask for (encoding {e})"),
                 }
             }
-            Ok(ServerMessage::Update { resized })
+            Ok(ServerMessage::Update { resized, size_reply })
         }
         1 => {
             read_u8(r)?;
@@ -406,6 +436,22 @@ mod tests {
     }
 
     #[test]
+    fn extended_desktop_size() {
+        let mut msg = vec![0, 0, 0, 1];
+        msg.extend([0, 1, 0, 0, 2, 128, 1, 224]); // reason 1, status 0, 640×480
+        msg.extend((-308i32).to_be_bytes());
+        msg.extend([1, 0, 0, 0]);
+        msg.extend([0u8; 8]);
+        msg.extend([2, 128, 1, 224, 0, 0, 0, 0]);
+        let fb = Mutex::new(Framebuffer::new(400, 300));
+        let m = read_message(&mut &msg[..], &fb, &mut ZrleDecoder::default()).unwrap();
+        assert!(matches!(m, ServerMessage::Update { resized: true, size_reply: Some((1, 0)) }));
+        let f = fb.lock().unwrap();
+        assert_eq!((f.width, f.height), (640, 480));
+        assert_eq!(set_desktop_size(640, 480).len(), 8 + 16);
+    }
+
+    #[test]
     fn rejects_damaged_updates() {
         let mut z = Compress::new(Compression::new(3), true);
         let mut dec = ZrleDecoder::default();
@@ -428,7 +474,10 @@ mod tests {
         assert_eq!((init.width, init.height, init.name.as_str()), (2, 1, "test"));
         assert_eq!(sent, b"RFB 003.008\n\x01\x01");
         let fb = Mutex::new(Framebuffer::new(2, 1));
-        assert!(matches!(read_message(&mut r, &fb, &mut ZrleDecoder::default()).unwrap(), ServerMessage::Update { resized: false }));
+        assert!(matches!(
+            read_message(&mut r, &fb, &mut ZrleDecoder::default()).unwrap(),
+            ServerMessage::Update { resized: false, size_reply: None }
+        ));
         assert_eq!(fb.lock().unwrap().data, [0, 0, 0, 255, 1, 2, 3, 255]);
     }
 }

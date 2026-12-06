@@ -106,17 +106,20 @@ and start **Entanglement**, or `entanglement user@server` (`server:port` for
 another SSH port). It uses the system's `ssh`, so `~/.ssh/config`, keys and
 the SSH agent apply; passwords and new host keys are asked in its window.
 The screen choice is a large window or full screen, sized to the screen
-the client is on; a session that is already running keeps its size and is
-scaled to fit.
+the client is on. The session's screen then follows the window: resize,
+maximize or go full screen and the remote desktop takes the new size (on
+GNOME and Plasma). With **Resize Session with Window** turned off in the
+menu, the picture is scaled down to fit instead.
 
-In the window, **F8** opens the menu: full screen, send F8, disconnect
+In the window, **F8** opens the menu: full screen, resizing the session
+with the window, send F8, disconnect
 (the session goes on), log out of the session. Full screen, the desktop's
 own shortcuts (Super, Alt+Tab) go to the remote desktop, and resting the
 pointer at the top edge brings back the title bar with the menu and "leave
 full screen". When F8 is taken (inside a ThinLinc or another VNC session,
 whose own menu is on F8), pick another menu key in the login window or
 with `--menu-key F9` (F8–F12, Pause or None). `ENTANGLEMENT_TRACE=1` makes
-the client log pointer positions.
+the client log pointer positions and size requests.
 
 Without the client, any VNC viewer works through socat:
 

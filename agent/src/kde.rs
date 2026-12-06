@@ -2,12 +2,18 @@
 //! `zkde_screencast_unstable_v1` (a PipeWire stream of the output), input
 //! goes through `org_kde_kwin_fake_input`, and the keyboard layout comes
 //! from the seat's keyboard (to turn VNC key symbols into key codes).
+//!
+//! Resizing: KWin's virtual output takes another mode (kscreen-doctor),
+//! but keeps rendering itself at its first size; a screen cast of the
+//! region the output covers is drawn at the new size, so after a resize the
+//! agent reads such a region stream instead.
 
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::process::Command;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -25,6 +31,25 @@ use crate::keymap::KeyTable;
 pub struct Session {
     pub node: u32,
     pub input: KdeInput,
+    pub screen: Screen,
+}
+
+/// What resizing needs: KWin's screen casting and the stream in use.
+pub struct Screen {
+    conn: Connection,
+    screencast: Screencast,
+    qh: QueueHandle<State>,
+    current: Arc<Mutex<Option<Stream>>>,
+    nodes: mpsc::Receiver<Result<u32, String>>,
+    socket: PathBuf,
+}
+
+/// Resizes the Plasma session's screen (see the module's notes).
+pub struct Resizer {
+    screen: Mutex<Screen>,
+    capture: crate::capture::Resizer,
+    /// The screen's size now.
+    size: Mutex<(u32, u32)>,
 }
 
 pub struct KdeInput {
@@ -39,6 +64,8 @@ pub struct KdeInput {
 #[derive(Default)]
 struct State {
     output: Option<wl_output::WlOutput>,
+    /// The output's current size (its mode).
+    output_size: (i32, i32),
     screencast: Option<Screencast>,
     fake: Option<FakeInput>,
     seat: Option<wl_seat::WlSeat>,
@@ -46,6 +73,10 @@ struct State {
     node: Option<u32>,
     failed: Option<String>,
     keys: Arc<Mutex<Option<KeyTable>>>,
+    /// The stream the agent reads: when KWin closes it, the session is over.
+    current: Arc<Mutex<Option<Stream>>>,
+    /// Once running, where new streams' nodes (or errors) go.
+    new_nodes: Option<mpsc::Sender<Result<u32, String>>>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -106,13 +137,28 @@ fn read_keymap(fd: i32, size: usize) -> Option<String> {
 }
 
 impl Dispatch<Stream, ()> for State {
-    fn event(s: &mut Self, _: &Stream, ev: stream::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(s: &mut Self, st: &Stream, ev: stream::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        use wayland_client::Proxy;
         match ev {
-            stream::Event::Created { node } => s.node = Some(node),
-            stream::Event::Failed { error } => s.failed = Some(error),
+            stream::Event::Created { node } => match &s.new_nodes {
+                Some(tx) => {
+                    let _ = tx.send(Ok(node));
+                }
+                None => s.node = Some(node),
+            },
+            stream::Event::Failed { error } => match &s.new_nodes {
+                Some(tx) => {
+                    let _ = tx.send(Err(error));
+                }
+                None => s.failed = Some(error),
+            },
             stream::Event::Closed => {
-                eprintln!("KWin closed the screen stream");
-                std::process::exit(0);
+                // Only the stream in use matters: older ones close after a
+                // resize.
+                if s.current.lock().unwrap().as_ref().is_some_and(|c| c.id() == st.id()) {
+                    eprintln!("KWin closed the screen stream");
+                    std::process::exit(0);
+                }
             }
             _ => {}
         }
@@ -126,7 +172,17 @@ macro_rules! ignore_events {
         }
     )*};
 }
-ignore_events!(wl_output::WlOutput, Screencast, FakeInput);
+ignore_events!(Screencast, FakeInput);
+
+impl Dispatch<wl_output::WlOutput, ()> for State {
+    fn event(s: &mut Self, _: &wl_output::WlOutput, ev: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_output::Event::Mode { flags: WEnum::Value(f), width, height, .. } = ev
+            && f.contains(wl_output::Mode::Current)
+        {
+            s.output_size = (width, height);
+        }
+    }
+}
 
 /// KWin's Wayland socket. When started together with the desktop, the
 /// agent learns it from the user's systemd environment once Plasma has
@@ -166,7 +222,9 @@ fn user_environment(name: &str) -> Option<String> {
 }
 
 impl Session {
-    pub fn start() -> Result<Session> {
+    /// `width`×`height`: the size KWin was started with (its output is
+    /// drawn at that size).
+    pub fn start(width: u32, height: u32) -> Result<Session> {
         let socket = wayland_socket()?;
         let stream = UnixStream::connect(&socket).with_context(|| format!("cannot connect to KWin at {}", socket.display()))?;
         let conn = Connection::from_socket(stream)?;
@@ -184,7 +242,13 @@ impl Session {
             eprintln!("no keyboard layout yet; keys will work once KWin sends one");
         }
 
-        let _stream = sc.stream_output(&output, 2 /* pointer drawn into the picture */, &qh, ());
+        // KWin restores the mode the output had last time (a resized
+        // session's); it must be the size KWin draws at.
+        if let Err(e) = set_mode(&socket, width, height) {
+            eprintln!("cannot set KWin's screen to {width}×{height}: {e:#}");
+        }
+        let first = sc.stream_output(&output, 2 /* pointer drawn into the picture */, &qh, ());
+        *st.current.lock().unwrap() = Some(first);
         let t0 = Instant::now();
         while st.node.is_none() && st.failed.is_none() {
             if t0.elapsed() > Duration::from_secs(30) {
@@ -200,10 +264,12 @@ impl Session {
         conn.flush()?;
 
         let input = KdeInput { conn: conn.clone(), fake, keys: st.keys.clone(), held: Mutex::new(HashMap::new()) };
+        let (tx, nodes) = mpsc::channel();
+        st.new_nodes = Some(tx);
+        let screen = Screen { conn: conn.clone(), screencast: sc, qh: qh.clone(), current: st.current.clone(), nodes, socket };
         // Keep reading KWin's events (keymap changes, the stream closing);
         // when KWin goes away the session is over.
         std::thread::Builder::new().name("kwin".into()).spawn(move || {
-            let _keep = _stream;
             loop {
                 if let Err(e) = queue.blocking_dispatch(&mut st) {
                     eprintln!("KWin went away ({e}): the session has ended");
@@ -211,8 +277,176 @@ impl Session {
                 }
             }
         })?;
-        Ok(Session { node, input })
+        Ok(Session { node, input, screen })
     }
+}
+
+impl Resizer {
+    /// `size`: the size the session started with.
+    pub fn new(screen: Screen, capture: crate::capture::Resizer, size: (u32, u32)) -> Resizer {
+        Resizer { screen: Mutex::new(screen), capture, size: Mutex::new(size) }
+    }
+}
+
+impl crate::rfb::Resize for Resizer {
+    fn resize(&self, width: u32, height: u32) -> Result<(u32, u32)> {
+        let s = self.screen.lock().unwrap();
+        if *self.size.lock().unwrap() == (width, height) {
+            return Ok((width, height));
+        }
+        // KWin makes custom modes (CVT timings) only in widths that are
+        // multiples of 8: the output gets the next such width, and the
+        // stream shows the size asked for (the rest, up to 7 columns at
+        // the right, is cut off). Viewers that get another size than they
+        // asked for may ask again and again.
+        set_mode(&s.socket, width.div_ceil(8) * 8, height)?;
+        // A region stream of the new size; then the capture moves to it and
+        // the old stream is closed.
+        let stream = s.screencast.stream_region(0, 0, width, height, 1.0, 2, &s.qh, ());
+        s.conn.flush()?;
+        let node = match s.nodes.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok(node)) => node,
+            Ok(Err(e)) => bail!("KWin could not stream the screen: {e}"),
+            Err(_) => bail!("KWin did not start the new screen stream"),
+        };
+        self.capture.switch(node)?;
+        let old = s.current.lock().unwrap().replace(stream);
+        if let Some(old) = old {
+            old.close();
+            s.conn.flush()?;
+        }
+        *self.size.lock().unwrap() = (width, height);
+        eprintln!("screen {width}×{height}: stream {node}");
+        Ok((width, height))
+    }
+}
+
+/// The output and its modes, as `kscreen-doctor -o` shows them.
+#[derive(Debug, Default, PartialEq)]
+struct Output {
+    name: String,
+    /// (mode id, width, height)
+    modes: Vec<(String, u32, u32)>,
+    /// custom modes in their list order (removing takes the index)
+    custom: Vec<(u32, u32)>,
+    geometry: (u32, u32),
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // ESC [ ... final letter
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// "1600x900@59.95" → (1600, 900)
+fn size_of(mode: &str) -> Option<(u32, u32)> {
+    let (w, h) = mode.split('@').next()?.split_once('x')?;
+    Some((w.trim().parse().ok()?, h.trim_end_matches(['*', '!']).trim().parse().ok()?))
+}
+
+/// The first output in kscreen-doctor's listing.
+fn parse_output(text: &str) -> Option<Output> {
+    let text = strip_ansi(text);
+    let mut out: Option<Output> = None;
+    let mut in_custom = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Output:") {
+            if out.is_some() {
+                break;
+            }
+            out = Some(Output { name: rest.split_whitespace().nth(1)?.to_string(), ..Default::default() });
+            continue;
+        }
+        let Some(o) = out.as_mut() else { continue };
+        if in_custom && line.starts_with("\t\t") {
+            if let Some(s) = t.split_once(':').and_then(|(_, m)| size_of(m.trim())) {
+                o.custom.push(s);
+            }
+            continue;
+        }
+        in_custom = false;
+        if let Some(rest) = t.strip_prefix("Modes:") {
+            for tok in rest.split_whitespace() {
+                if let Some((id, m)) = tok.split_once(':')
+                    && let Some((w, h)) = size_of(m)
+                {
+                    o.modes.push((id.to_string(), w, h));
+                }
+            }
+        } else if let Some(rest) = t.strip_prefix("Custom modes:") {
+            in_custom = rest.trim() != "None";
+        } else if let Some(rest) = t.strip_prefix("Geometry:")
+            && let Some(s) = rest.split_whitespace().nth(1).and_then(size_of)
+        {
+            o.geometry = s;
+        }
+    }
+    out
+}
+
+fn kscreen_doctor(socket: &std::path::Path, args: &[String]) -> Result<String> {
+    let out = Command::new("kscreen-doctor")
+        .args(args)
+        .env("WAYLAND_DISPLAY", socket)
+        .env("QT_QPA_PLATFORM", "wayland")
+        .output()
+        .context("cannot run kscreen-doctor (Plasma's display tool)")?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if crate::trace() {
+        eprintln!("kscreen-doctor {}: {}", args.join(" "), text.trim());
+    }
+    Ok(text)
+}
+
+fn output(socket: &std::path::Path) -> Result<Output> {
+    parse_output(&kscreen_doctor(socket, &["-o".into()])?).context("kscreen-doctor shows no output")
+}
+
+/// Makes KWin's output `width`×`height`: its own mode of that size, or a
+/// custom one; custom modes of other sizes are then removed, so they do
+/// not pile up in the user's display settings.
+fn set_mode(socket: &std::path::Path, width: u32, height: u32) -> Result<()> {
+    let mut o = output(socket)?;
+    let find = |o: &Output| o.modes.iter().find(|m| (m.1, m.2) == (width, height)).map(|m| m.0.clone());
+    let id = match find(&o) {
+        Some(id) => id,
+        None => {
+            kscreen_doctor(socket, &[format!("output.{}.addCustomMode.{width}.{height}.60000.full", o.name)])?;
+            o = output(socket)?;
+            find(&o).with_context(|| format!("KWin did not take a {width}×{height} mode"))?
+        }
+    };
+    kscreen_doctor(socket, &[format!("output.{}.mode.{id}", o.name)])?;
+    let t0 = Instant::now();
+    loop {
+        o = output(socket)?;
+        if o.geometry == (width, height) {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(3) {
+            bail!("KWin's screen did not become {width}×{height}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for (i, s) in o.custom.iter().enumerate().rev() {
+        if *s != (width, height) {
+            kscreen_doctor(socket, &[format!("output.{}.removeCustomMode.{i}", o.name)])?;
+        }
+    }
+    Ok(())
 }
 
 impl KdeInput {
@@ -301,3 +535,20 @@ impl Input for KdeInput {
 const KEY_LEFTSHIFT: u32 = 42;
 /// AltGr (ISO_Level3_Shift) on most layouts.
 const KEY_RIGHTALT: u32 = 100;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_kscreen_doctor() {
+        let text = "\x1b[01;32mOutput: \x1b[0;0m1 Virtual-0 a4711d9f\n\tenabled\n\tModes:  1:\x1b[01;32m1280x800@60.00!\x1b[0;0m  2:1600x900@59.95* 3:1500x800@59.90 \n\tCustom modes:\n\t\t0: 1600x900@59.95\n\t\t1: 1500x800@59.90\n\tGeometry: 0,0 1600x900\n\tScale: 1\n";
+        let o = parse_output(text).unwrap();
+        assert_eq!(o.name, "Virtual-0");
+        assert_eq!(o.modes, [("1".into(), 1280, 800), ("2".into(), 1600, 900), ("3".into(), 1500, 800)]);
+        assert_eq!(o.custom, [(1600, 900), (1500, 800)]);
+        assert_eq!(o.geometry, (1600, 900));
+        let none = parse_output("Output: 1 Virtual-0 x\n\tModes:  1:1280x800@60.00*!\n\tCustom modes: None\n\tGeometry: 0,0 1280x800\n").unwrap();
+        assert!(none.custom.is_empty());
+    }
+}

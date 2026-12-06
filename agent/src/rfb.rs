@@ -11,7 +11,7 @@
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
@@ -23,6 +23,14 @@ use crate::zrle;
 const ENC_RAW: i32 = 0;
 const ENC_ZRLE: i32 = 16;
 const ENC_DESKTOP_SIZE: i32 = -223;
+const ENC_EXT_DESKTOP_SIZE: i32 = -308;
+
+/// Screen sizes a viewer may ask for.
+const MIN_SIZE: (usize, usize) = (320, 200);
+const MAX_SIDE: usize = 8192;
+/// How long the desktop has to take a new size before the viewer is told
+/// it failed.
+const RESIZE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const TILE: usize = 64;
 
@@ -31,6 +39,15 @@ pub struct Server {
     pub input: Arc<dyn Input>,
     pub name: String,
     pub viewers: Viewers,
+    /// Changes the screen size when a viewer asks; None: the size is fixed.
+    pub resize: Option<Arc<dyn Resize>>,
+}
+
+/// Changes the desktop's screen size (VNC SetDesktopSize). It only asks:
+/// the new size shows in the frames once the desktop has taken it. Returns
+/// the size the desktop will have.
+pub trait Resize: Send + Sync {
+    fn resize(&self, width: u32, height: u32) -> Result<(u32, u32)>;
 }
 
 /// How many viewers are connected and since when, kept in a small file
@@ -90,6 +107,13 @@ struct Shared {
     encodings: Vec<i32>,
     request: Option<Request>,
     gone: bool,
+    /// The viewer has been told the screen layout (ExtendedDesktopSize).
+    announced: bool,
+    /// A size this viewer asked for, and when.
+    resize_asked: Option<(usize, usize, Instant)>,
+    /// A size request to refuse, with its status (1 not allowed, 2 the
+    /// desktop failed, 3 invalid).
+    resize_refused: Option<u16>,
 }
 
 impl Shared {
@@ -128,6 +152,9 @@ fn serve_viewer(mut conn: UnixStream, server: &Server, frame: &Frame) -> Result<
         encodings: vec![ENC_RAW],
         request: None,
         gone: false,
+        announced: false,
+        resize_asked: None,
+        resize_refused: None,
     }));
 
     let reader = {
@@ -135,9 +162,10 @@ fn serve_viewer(mut conn: UnixStream, server: &Server, frame: &Frame) -> Result<
         let shared = shared.clone();
         let frames = server.frames.clone();
         let input = server.input.clone();
+        let resize = server.resize.clone();
         std::thread::Builder::new().name("viewer-in".into()).spawn(move || {
             let mut vnc = VncInput::default();
-            let r = read_messages(conn, &shared, &frames, &*input, &mut vnc);
+            let r = read_messages(conn, &shared, &frames, &*input, resize.as_deref(), &mut vnc);
             vnc.release_all(&*input);
             shared.lock().unwrap().gone = true;
             frames.nudge();
@@ -191,6 +219,7 @@ fn read_messages(
     shared: &Mutex<Shared>,
     frames: &Frames,
     input: &dyn Input,
+    resize: Option<&dyn Resize>,
     vnc: &mut VncInput,
 ) -> Result<()> {
     let mut kind = [0u8];
@@ -248,6 +277,36 @@ fn read_messages(
                 let len = i32::from_be_bytes(b[3..7].try_into().unwrap()).unsigned_abs() as u64;
                 std::io::copy(&mut (&mut conn).take(len), &mut std::io::sink())?;
             }
+            251 => {
+                // SetDesktopSize: one screen of the size the viewer wants.
+                let mut b = [0u8; 7];
+                conn.read_exact(&mut b)?;
+                let w = u16::from_be_bytes([b[1], b[2]]) as usize;
+                let h = u16::from_be_bytes([b[3], b[4]]) as usize;
+                let mut screens = vec![0u8; b[5] as usize * 16];
+                conn.read_exact(&mut screens)?;
+                let valid = b[5] == 1 && w >= MIN_SIZE.0 && h >= MIN_SIZE.1 && w <= MAX_SIDE && h <= MAX_SIDE;
+                let result = match resize {
+                    None => Err(1),
+                    Some(_) if !valid => Err(3),
+                    Some(r) => r.resize(w as u32, h as u32).map_err(|e| {
+                        eprintln!("cannot resize the screen to {w}×{h}: {e:#}");
+                        2
+                    }),
+                };
+                eprintln!("viewer asks for a {w}×{h} screen{}", match result {
+                    Ok((gw, gh)) if (gw as usize, gh as usize) != (w, h) => format!(": {gw}×{gh}"),
+                    Ok(_) => String::new(),
+                    Err(s) => format!(": refused ({s})"),
+                });
+                let mut s = shared.lock().unwrap();
+                match result {
+                    Ok((gw, gh)) => s.resize_asked = Some((gw as usize, gh as usize, Instant::now())),
+                    Err(st) => s.resize_refused = Some(st),
+                }
+                drop(s);
+                frames.nudge();
+            }
             k => bail!("unknown message type {k} from the viewer"),
         }
     }
@@ -258,13 +317,39 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
     let mut sent: Option<Arc<Frame>> = None;
     let mut out = Vec::new();
     loop {
-        let (request, format, encoding, desktop_size) = {
-            let s = shared.lock().unwrap();
+        let (request, format, encoding, desktop_size, ext, announce, refused, asked) = {
+            let mut s = shared.lock().unwrap();
             if s.gone {
                 return Ok(());
             }
-            (s.request, s.format, s.encoding(), s.encodings.contains(&ENC_DESKTOP_SIZE))
+            let ext = s.encodings.contains(&ENC_EXT_DESKTOP_SIZE);
+            (
+                s.request,
+                s.format,
+                s.encoding(),
+                s.encodings.contains(&ENC_DESKTOP_SIZE),
+                ext,
+                ext && !s.announced,
+                s.resize_refused.take(),
+                s.resize_asked,
+            )
         };
+        // A refused size request is answered straight away, with the
+        // screen as it is.
+        let timed_out = asked.is_some_and(|(w, h, t)| (w, h) != (width, height) && t.elapsed() > RESIZE_TIMEOUT);
+        if timed_out {
+            shared.lock().unwrap().resize_asked = None;
+        }
+        if let Some(status) = refused.or(timed_out.then_some(2)) {
+            if ext {
+                out.clear();
+                out.extend_from_slice(&[0, 0, 0, 1]);
+                ext_size_rect(&mut out, 1, status, width, height);
+                conn.write_all(&out)?;
+            }
+            continue;
+        }
+
         let latest = server.frames.latest();
         let Some(frame) = latest.filter(|_| request.is_some()) else {
             server.frames.wait(u64::MAX, Duration::from_millis(30));
@@ -272,13 +357,15 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
         };
         let request = request.unwrap();
         let new_size = frame.width != width || frame.height != height;
-        if new_size && !desktop_size {
+        if new_size && !desktop_size && !ext {
             bail!("the screen size changed and the viewer cannot follow");
         }
+        // This viewer's size request, now done.
+        let answered = asked.is_some_and(|(w, h, _)| (w, h) == (frame.width, frame.height));
 
         let rects = match &sent {
             Some(old) if request.incremental && !new_size => {
-                if old.serial == frame.serial {
+                if old.serial == frame.serial && !announce && !answered {
                     server.frames.wait(frame.serial, Duration::from_millis(30));
                     continue;
                 }
@@ -286,18 +373,28 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
             }
             _ => vec![(0, 0, frame.width, frame.height)],
         };
-        if rects.is_empty() {
+        let size_rect = new_size || announce || answered;
+        if rects.is_empty() && !size_rect {
             sent = Some(frame);
             continue;
         }
 
         out.clear();
         out.extend_from_slice(&[0, 0]);
-        out.extend_from_slice(&((rects.len() + new_size as usize) as u16).to_be_bytes());
-        if new_size {
-            rect_header(&mut out, 0, 0, frame.width, frame.height, ENC_DESKTOP_SIZE);
+        out.extend_from_slice(&((rects.len() + size_rect as usize) as u16).to_be_bytes());
+        if size_rect {
+            if ext {
+                ext_size_rect(&mut out, if answered { 1 } else { 0 }, 0, frame.width, frame.height);
+            } else {
+                rect_header(&mut out, 0, 0, frame.width, frame.height, ENC_DESKTOP_SIZE);
+            }
             width = frame.width;
             height = frame.height;
+            let mut s = shared.lock().unwrap();
+            s.announced |= ext;
+            if answered {
+                s.resize_asked = None;
+            }
         }
         for &(x, y, w, h) in &rects {
             rect_header(&mut out, x, y, w, h, encoding);
@@ -321,6 +418,18 @@ fn send_updates(conn: &mut UnixStream, shared: &Mutex<Shared>, server: &Server, 
         conn.write_all(&out)?;
         sent = Some(frame);
     }
+}
+
+/// ExtendedDesktopSize: the screen's size and its one screen. `reason` 0:
+/// the desktop changed it, 1: this viewer asked; `status` 0: done.
+fn ext_size_rect(out: &mut Vec<u8>, reason: u16, status: u16, w: usize, h: usize) {
+    rect_header(out, reason as usize, status as usize, w, h, ENC_EXT_DESKTOP_SIZE);
+    out.extend_from_slice(&[1, 0, 0, 0]); // one screen
+    out.extend_from_slice(&0u32.to_be_bytes()); // its id
+    out.extend_from_slice(&[0, 0, 0, 0]); // at 0, 0
+    out.extend_from_slice(&(w as u16).to_be_bytes());
+    out.extend_from_slice(&(h as u16).to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes()); // flags
 }
 
 fn rect_header(out: &mut Vec<u8>, x: usize, y: usize, w: usize, h: usize, encoding: i32) {
@@ -404,6 +513,7 @@ mod tests {
             input: log.clone(),
             name: "test".into(),
             viewers: Viewers { file: None, count: Mutex::new(0) },
+            resize: None,
         });
         let (mut viewer, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
@@ -458,5 +568,120 @@ mod tests {
             *log.0.lock().unwrap(),
             ["move 10 20", "button 0x110 true", "key 0x61 true", "key 0x61 false", "button 0x110 false"]
         );
+    }
+
+    /// A viewer asks for another size: the desktop takes it, and the
+    /// viewer gets the new size (reason 1, done) with a full picture.
+    #[test]
+    fn resizes_on_request() {
+        struct Desk(Arc<Frames>);
+        impl Resize for Desk {
+            fn resize(&self, w: u32, h: u32) -> Result<(u32, u32)> {
+                self.0.publish(w as usize, h as usize, vec![0; (w * h) as usize]);
+                Ok((w, h))
+            }
+        }
+        struct NoInput;
+        impl Input for NoInput {
+            fn pointer_to(&self, _: f64, _: f64) {}
+            fn button(&self, _: u32, _: bool) {}
+            fn scroll(&self, _: crate::input::Axis, _: i32) {}
+            fn key(&self, _: u32, _: bool) {}
+        }
+        let frames = Arc::new(Frames::default());
+        frames.publish(400, 300, vec![0; 400 * 300]);
+        let server = Arc::new(Server {
+            frames: frames.clone(),
+            input: Arc::new(NoInput),
+            name: "t".into(),
+            viewers: Viewers { file: None, count: Mutex::new(0) },
+            resize: Some(Arc::new(Desk(frames.clone()))),
+        });
+        let (mut v, agent) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || handle(agent, &server));
+        let mut skip = vec![0u8; 12];
+        v.read_exact(&mut skip).unwrap();
+        v.write_all(b"RFB 003.008\n").unwrap();
+        let mut b = [0u8; 2];
+        v.read_exact(&mut b).unwrap();
+        v.write_all(&[1]).unwrap();
+        let mut b = [0u8; 4];
+        v.read_exact(&mut b).unwrap();
+        v.write_all(&[1]).unwrap();
+        let mut init = vec![0u8; 24 + 1];
+        v.read_exact(&mut init).unwrap();
+
+        // Raw and ExtendedDesktopSize; the first update announces the size.
+        let mut enc = vec![2, 0, 0, 2];
+        enc.extend(ENC_RAW.to_be_bytes());
+        enc.extend(ENC_EXT_DESKTOP_SIZE.to_be_bytes());
+        v.write_all(&enc).unwrap();
+        v.write_all(&[3, 0, 0, 0, 0, 0, 1, 144, 1, 44]).unwrap();
+        let mut head = [0u8; 4 + 12 + 20];
+        v.read_exact(&mut head).unwrap();
+        assert_eq!(&head[..4], &[0, 0, 0, 2]);
+        assert_eq!(&head[4..12], &[0, 0, 0, 0, 1, 144, 1, 44]); // reason 0, 400×300
+        assert_eq!(i32::from_be_bytes(head[12..16].try_into().unwrap()), ENC_EXT_DESKTOP_SIZE);
+        let mut rest = vec![0u8; 12 + 400 * 300 * 4];
+        v.read_exact(&mut rest).unwrap();
+
+        // Ask for 640×480.
+        let mut m = vec![251, 0, 2, 128, 1, 224, 1, 0];
+        m.extend([0, 0, 0, 0, 0, 0, 0, 0, 2, 128, 1, 224, 0, 0, 0, 0]);
+        v.write_all(&m).unwrap();
+        v.write_all(&[3, 1, 0, 0, 0, 0, 2, 128, 1, 224]).unwrap();
+        v.read_exact(&mut head).unwrap();
+        assert_eq!(&head[..4], &[0, 0, 0, 2]);
+        assert_eq!(&head[4..12], &[0, 1, 0, 0, 2, 128, 1, 224]); // reason 1, status 0
+        assert_eq!(&head[16..20], &[1, 0, 0, 0]);
+        drop(v);
+        let _ = t.join();
+    }
+
+    /// Without a way to resize, the request is refused (status 1) and the
+    /// size stays.
+    #[test]
+    fn refuses_resizing_when_fixed() {
+        let frames = Arc::new(Frames::default());
+        frames.publish(400, 300, vec![0; 400 * 300]);
+        struct NoInput;
+        impl Input for NoInput {
+            fn pointer_to(&self, _: f64, _: f64) {}
+            fn button(&self, _: u32, _: bool) {}
+            fn scroll(&self, _: crate::input::Axis, _: i32) {}
+            fn key(&self, _: u32, _: bool) {}
+        }
+        let server = Arc::new(Server {
+            frames,
+            input: Arc::new(NoInput),
+            name: "t".into(),
+            viewers: Viewers { file: None, count: Mutex::new(0) },
+            resize: None,
+        });
+        let (mut v, agent) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || handle(agent, &server));
+        let mut skip = vec![0u8; 12];
+        v.read_exact(&mut skip).unwrap();
+        v.write_all(b"RFB 003.008\n").unwrap();
+        let mut b = [0u8; 2];
+        v.read_exact(&mut b).unwrap();
+        v.write_all(&[1]).unwrap();
+        let mut b = [0u8; 4];
+        v.read_exact(&mut b).unwrap();
+        v.write_all(&[1]).unwrap();
+        let mut init = vec![0u8; 24 + 1];
+        v.read_exact(&mut init).unwrap();
+        let mut enc = vec![2, 0, 0, 1];
+        enc.extend(ENC_EXT_DESKTOP_SIZE.to_be_bytes());
+        v.write_all(&enc).unwrap();
+        let mut m = vec![251, 0, 2, 128, 1, 224, 1, 0];
+        m.extend([0u8; 16]);
+        v.write_all(&m).unwrap();
+        let mut head = [0u8; 4 + 12];
+        v.read_exact(&mut head).unwrap();
+        assert_eq!(&head[..4], &[0, 0, 0, 1]);
+        assert_eq!(&head[4..12], &[0, 1, 0, 1, 1, 144, 1, 44]); // reason 1, status 1, 400×300
+        drop(v);
+        let _ = t.join();
     }
 }

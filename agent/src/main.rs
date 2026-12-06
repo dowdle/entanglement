@@ -97,24 +97,24 @@ fn run() -> Result<()> {
     let is = |name: &str| current.split(':').any(|d| d.eq_ignore_ascii_case(name));
     let frames = Arc::new(frame::Frames::default());
     let socket = o.socket.clone();
-    let input: Arc<dyn input::Input> = if is("KDE") {
-        let session = kde::Session::start()?;
+    let (input, resize): (Arc<dyn input::Input>, Option<Arc<dyn rfb::Resize>>) = if is("KDE") {
+        let session = kde::Session::start(o.width, o.height)?;
         eprintln!("KWin screen stream {}", session.node);
         // KWin's output already has its size (entanglement-session gives
         // it to KWin): take what it sends.
-        capture::spawn(session.node, o.width, o.height, false, frames.clone());
-        Arc::new(session.input)
+        let capture = capture::spawn(session.node, o.width, o.height, false, frames.clone());
+        (Arc::new(session.input), Some(Arc::new(kde::Resizer::new(session.screen, capture, (o.width, o.height)))))
     } else if is("GNOME") || current.is_empty() {
         let session = gnome::Session::start()?;
         eprintln!("GNOME remote desktop session started, screen stream {}", session.node);
         // GNOME makes its virtual monitor the size asked for.
-        capture::spawn(session.node, o.width, o.height, true, frames.clone());
+        let resizer = capture::spawn(session.node, o.width, o.height, true, frames.clone());
         session.on_closed(move || {
             eprintln!("the desktop ended the session");
             let _ = std::fs::remove_file(&socket);
             std::process::exit(0);
         })?;
-        Arc::new(session.input)
+        (Arc::new(session.input), Some(Arc::new(resizer)))
     } else {
         bail!("this desktop ({current}) is not supported: GNOME and KDE Plasma are");
     };
@@ -137,6 +137,7 @@ fn run() -> Result<()> {
         input,
         name: format!("{user}@{} (Entanglement)", host.trim()),
         viewers: rfb::Viewers::new(o.socket.with_file_name("viewers")),
+        resize,
     });
     rfb::serve(listener, server)
 }

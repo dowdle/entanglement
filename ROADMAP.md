@@ -22,7 +22,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   unchanged session. Under 1 % CPU and 60 MB for the agent; a full
   1280×800 screen is about 0.7 MB, small changes a few hundred bytes.
 - Left for later stages: the pointer drawn into the picture (a VNC cursor
-  shape would feel faster), changing the screen size (stage 4), JPEG/H.264
+  shape would feel faster), changing the screen size (done in stage 4), JPEG/H.264
   for photo-like content (stage 7), libei input (with Plasma, stage 3).
 - Watch: in the very first test the pointer once landed at the left edge
   instead of where it was sent; it did not happen again in later tests.
@@ -113,11 +113,27 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     remote desktop, disconnect and return, log out. On a bare Xvfb
     (no window manager) GTK's popovers do not show: test under a
     desktop.
-- Next: the session follows the window size (VNC ExtendedDesktopSize;
-  GNOME resizes its virtual monitor when the PipeWire format changes,
-  KWin's virtual output needs its own way); the remote pointer drawn
-  locally (cursor shape as metadata) so it does not lag; only the changed
-  part of the picture uploaded.
+- The session follows the window size (VNC ExtendedDesktopSize and
+  SetDesktopSize; DesktopSize for older viewers). The client asks once
+  the window has kept a size for 400 ms; a menu toggle (remembered) turns
+  it off, and the picture is then scaled down, never up. A new session
+  starts at the window's size.
+  - GNOME: the agent offers PipeWire only the new size and Mutter
+    resizes its virtual monitor.
+  - Plasma: KWin's virtual output takes a custom mode (kscreen-doctor),
+    but keeps drawing its output at the first size; a screen cast of the
+    region the output covers is drawn at the new size. So the agent sets
+    the mode (the next multiple of 8 in width: CVT), starts a region
+    stream of exactly the size asked for, moves the capture to its node
+    (node.target updated, retried while the session manager catches up)
+    and closes the old stream. Custom modes of other sizes are removed;
+    at start the mode is set back to the session's size.
+  - Viewers get exactly the size they ask for: TigerVNC asks again and
+    again (10 times a second) when the answer differs.
+  - Tested with TigerVNC and the client (window ↔ full screen) on both
+    desktops.
+- Next: the remote pointer drawn locally (cursor shape as metadata) so it
+  does not lag; only the changed part of the picture uploaded.
 
 ## 5. Sound
 - Playback and microphone through the SSH connection (PipeWire's

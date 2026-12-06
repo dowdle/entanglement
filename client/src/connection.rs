@@ -29,6 +29,9 @@ pub enum Event {
     /// (`confirm`: answer yes or no).
     Ask { prompt: String, confirm: bool, reply: mpsc::Sender<Option<String>> },
     Ready { name: String },
+    /// The server did not change the screen size this client asked for
+    /// (VNC status: 1 not allowed, 2 failed, 3 invalid).
+    ResizeRefused(u16),
     /// The screen changed (call `Connection::take_frame`).
     Update,
     Bell,
@@ -190,6 +193,8 @@ pub struct Connection {
     fb: Arc<Mutex<Framebuffer>>,
     pending: Arc<AtomicBool>,
     closing: Arc<AtomicBool>,
+    /// The server can change the screen size (ExtendedDesktopSize).
+    resizable: Arc<AtomicBool>,
     askpass: AskpassServer,
 }
 
@@ -231,11 +236,13 @@ impl Connection {
         let fb = Arc::new(Mutex::new(Framebuffer::new(1, 1)));
         let pending = Arc::new(AtomicBool::new(false));
         let closing = Arc::new(AtomicBool::new(false));
+        let resizable = Arc::new(AtomicBool::new(false));
         {
-            let (fb, pending, closing, out, child) = (fb.clone(), pending.clone(), closing.clone(), out.clone(), child.clone());
+            let (fb, pending, closing, out, child, resizable) =
+                (fb.clone(), pending.clone(), closing.clone(), out.clone(), child.clone(), resizable.clone());
             std::thread::spawn(move || {
                 let mut ready = false;
-                let result = reader(stdout, &out, &fb, &pending, &tx, &mut ready);
+                let result = reader(stdout, &out, &fb, &pending, &resizable, &tx, &mut ready);
                 let _ = child.lock().unwrap().wait();
                 // stderr's last lines arrive just after stdout closes.
                 std::thread::sleep(Duration::from_millis(200));
@@ -254,7 +261,7 @@ impl Connection {
                 let _ = tx.send_blocking(Event::Closed(reason));
             });
         }
-        Ok(Connection { target, child, out, fb, pending, closing, askpass })
+        Ok(Connection { target, child, out, fb, pending, closing, resizable, askpass })
     }
 
     pub fn key(&self, keysym: u32, down: bool) {
@@ -263,6 +270,21 @@ impl Connection {
 
     pub fn pointer(&self, mask: u8, x: u16, y: u16) {
         let _ = self.out.send(rfb::pointer_event(mask, x, y));
+    }
+
+    pub fn can_resize(&self) -> bool {
+        self.resizable.load(Ordering::Relaxed)
+    }
+
+    /// Asks the server to make the screen `width`×`height`.
+    pub fn request_size(&self, width: u16, height: u16) {
+        let _ = self.out.send(rfb::set_desktop_size(width, height));
+    }
+
+    /// The remote screen's size now.
+    pub fn size(&self) -> (usize, usize) {
+        let fb = self.fb.lock().unwrap();
+        (fb.width, fb.height)
     }
 
     /// The current screen (and lets the next change be announced).
@@ -325,6 +347,7 @@ fn reader(
     out: &mpsc::Sender<Vec<u8>>,
     fb: &Mutex<Framebuffer>,
     pending: &AtomicBool,
+    resizable: &AtomicBool,
     tx: &async_channel::Sender<Event>,
     ready: &mut bool,
 ) -> Result<()> {
@@ -339,7 +362,13 @@ fn reader(
     let mut zrle = ZrleDecoder::default();
     loop {
         match rfb::read_message(&mut r, fb, &mut zrle)? {
-            ServerMessage::Update { resized } => {
+            ServerMessage::Update { resized, size_reply } => {
+                if let Some((reason, status)) = size_reply {
+                    resizable.store(true, Ordering::Relaxed);
+                    if reason == 1 && status != 0 {
+                        let _ = tx.send_blocking(Event::ResizeRefused(status));
+                    }
+                }
                 let (w, h) = {
                     let f = fb.lock().unwrap();
                     (f.width, f.height)

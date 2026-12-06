@@ -68,6 +68,10 @@ pub struct Ui {
     logging_out: Cell<bool>,
     /// The menu key of this connection (MENU_KEYS index).
     menu_key: Cell<usize>,
+    /// The session's screen follows the window (menu, saved).
+    resize_session: Cell<bool>,
+    /// The server refused to resize this session for good: stop asking.
+    resize_refused: Cell<bool>,
 }
 
 pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<String>) {
@@ -106,6 +110,8 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
         passwords: Cell::new(0),
         logging_out: Cell::new(false),
         menu_key: Cell::new(0),
+        resize_session: Cell::new(settings.resize_session),
+        resize_refused: Cell::new(false),
     });
     let u = ui.clone();
     ui.login.button.connect_clicked(move |_| u.connect_clicked());
@@ -261,7 +267,16 @@ impl Ui {
         self.logging_out.set(false);
         let key = (l.menu_key.selected() as usize).min(MENU_KEYS.len() - 1);
         self.menu_key.set(key);
-        Settings { server, user, desktop: desktop.into(), full_screen: full, menu_key: MENU_KEYS[key].0.into() }.save();
+        Settings {
+            server,
+            user,
+            desktop: desktop.into(),
+            full_screen: full,
+            menu_key: MENU_KEYS[key].0.into(),
+            resize_session: self.resize_session.get(),
+        }
+        .save();
+        self.resize_refused.set(false);
         l.busy(true);
         l.status.set_text("Connecting…");
         let ui = self.clone();
@@ -289,6 +304,14 @@ impl Ui {
                 None => self.login.status.set_text(&s),
             },
             Event::Ready { name } => self.show_viewer(&name),
+            Event::ResizeRefused(status) => {
+                // 1: this server does not resize sessions (Plasma, so far).
+                if status == 1 && !self.resize_refused.replace(true)
+                    && let Some(v) = &*self.viewer.borrow()
+                {
+                    v.toasts.add_toast(adw::Toast::new("This session keeps its screen size: the picture is scaled to fit the window."));
+                }
+            }
             Event::Update => {
                 if let (Some(v), Some(c)) = (&*self.viewer.borrow(), &*self.conn.borrow()) {
                     v.refresh(c);
@@ -399,7 +422,8 @@ impl Ui {
             .default_height(h / scale + 46)
             .build();
         let picture = gtk::Picture::new();
-        picture.set_content_fit(gtk::ContentFit::Contain);
+        // Smaller than the window: shown as it is (sharp), not stretched.
+        picture.set_content_fit(gtk::ContentFit::ScaleDown);
         picture.set_can_shrink(true);
         picture.set_focusable(true);
         picture.set_hexpand(true);
@@ -410,6 +434,7 @@ impl Ui {
         let (key_name, key_sym) = MENU_KEYS[self.menu_key.get()];
         let menu = gio::Menu::new();
         menu.append(Some("Full Screen"), Some("win.fullscreen"));
+        menu.append(Some("Resize Session with Window"), Some("win.resize-session"));
         if key_sym != 0 {
             menu.append(Some(&format!("Send {key_name}")), Some("win.send-menu-key"));
         }
@@ -445,6 +470,7 @@ impl Ui {
         self.actions(&window, &conn, key_sym);
         input(&picture, &popover, &window, &conn, &size, key_sym);
         top_edge(&picture, &window, &toolbar, &header, &menu_button);
+        self.follow_size(&picture, &conn);
 
         {
             let (toolbar, fs_button) = (toolbar.clone(), fs_button.clone());
@@ -507,6 +533,18 @@ impl Ui {
         });
         window.add_action(&a);
 
+        let a = gio::SimpleAction::new_stateful("resize-session", None, &self.resize_session.get().to_variant());
+        let ui = self.clone();
+        a.connect_activate(move |a, _| {
+            let on = !ui.resize_session.get();
+            ui.resize_session.set(on);
+            a.set_state(&on.to_variant());
+            let mut s = Settings::load();
+            s.resize_session = on;
+            s.save();
+        });
+        window.add_action(&a);
+
         let a = gio::SimpleAction::new("disconnect", None);
         let ui = self.clone();
         a.connect_activate(move |_, _| ui.disconnect());
@@ -533,6 +571,46 @@ impl Ui {
             dlg.present(Some(&w));
         });
         window.add_action(&a);
+    }
+}
+
+impl Ui {
+    /// Asks the server for the picture's size (in screen pixels) once the
+    /// window has kept a new size for a moment, so dragging its edge does
+    /// not resize the session many times.
+    fn follow_size(self: &Rc<Self>, picture: &gtk::Picture, conn: &Rc<Connection>) {
+        const SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
+        let ui = Rc::downgrade(self);
+        let conn = Rc::downgrade(conn);
+        let seen = Cell::new(((0, 0), std::time::Instant::now()));
+        let asked = Cell::new((0usize, 0usize));
+        picture.add_tick_callback(move |p, _| {
+            let (Some(ui), Some(conn)) = (ui.upgrade(), conn.upgrade()) else { return glib::ControlFlow::Break };
+            let scale = p.scale_factor().max(1) as usize;
+            let want = ((p.width().max(0) as usize * scale).clamp(320, 8192), (p.height().max(0) as usize * scale).clamp(200, 8192));
+            if p.width() <= 0 || p.height() <= 0 {
+                return glib::ControlFlow::Continue;
+            }
+            let (last, since) = seen.get();
+            if want != last {
+                seen.set((want, std::time::Instant::now()));
+                return glib::ControlFlow::Continue;
+            }
+            if since.elapsed() >= SETTLE
+                && want != asked.get()
+                && ui.resize_session.get()
+                && !ui.resize_refused.get()
+                && conn.can_resize()
+                && want != conn.size()
+            {
+                asked.set(want);
+                if trace() {
+                    eprintln!("asking for a {}×{} screen", want.0, want.1);
+                }
+                conn.request_size(want.0 as u16, want.1 as u16);
+            }
+            glib::ControlFlow::Continue
+        });
     }
 }
 
@@ -625,7 +703,9 @@ fn input(
                 return (0, 0);
             }
             let (ww, wh) = (p.width() as f64, p.height() as f64);
-            let s = (ww / fw as f64).min(wh / fh as f64);
+            // As GTK draws it: one remote pixel per window unit, or less
+            // when it does not fit.
+            let s = (ww / fw as f64).min(wh / fh as f64).min(1.0);
             let (ox, oy) = ((ww - fw as f64 * s) / 2.0, (wh - fh as f64 * s) / 2.0);
             let sx = ((x - ox) / s).clamp(0.0, fw as f64 - 1.0);
             let sy = ((y - oy) / s).clamp(0.0, fh as f64 - 1.0);

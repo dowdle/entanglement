@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Settings {
     pub server: String,
     pub user: String,
@@ -13,6 +13,21 @@ pub struct Settings {
     pub full_screen: bool,
     /// The key that opens the viewer's menu: "F8".."F12", "Pause" or "None"
     pub menu_key: String,
+    /// The session's screen follows the viewer window's size.
+    pub resize_session: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            server: String::new(),
+            user: String::new(),
+            desktop: String::new(),
+            full_screen: false,
+            menu_key: String::new(),
+            resize_session: true,
+        }
+    }
 }
 
 fn file() -> Option<PathBuf> {
@@ -37,6 +52,7 @@ impl Settings {
                 "desktop" => s.desktop = v,
                 "full_screen" => s.full_screen = v == "true",
                 "menu_key" => s.menu_key = v,
+                "resize_session" => s.resize_session = v != "false",
                 _ => {}
             }
         }
@@ -51,8 +67,8 @@ impl Settings {
         let _ = std::fs::write(
             f,
             format!(
-                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\n",
-                self.server, self.user, self.desktop, self.full_screen, self.menu_key
+                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\n",
+                self.server, self.user, self.desktop, self.full_screen, self.menu_key, self.resize_session
             ),
         );
     }
