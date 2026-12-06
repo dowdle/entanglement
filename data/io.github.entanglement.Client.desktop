@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Entanglement
+GenericName=Remote Desktop
+Comment=Your desktop on an Entanglement server, over SSH
+Exec=entanglement %u
+Icon=preferences-desktop-remote-desktop
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;vnc;ssh;thinlinc;
+StartupWMClass=io.github.entanglement.Client

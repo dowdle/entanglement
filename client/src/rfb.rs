@@ -1,0 +1,434 @@
+//! The viewer's side of VNC (RFB 3.8): the handshake, the messages the
+//! client sends, and decoding screen updates (raw and ZRLE) into a frame
+//! buffer of BGRA pixels, which GTK shows as it is.
+//!
+//! SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::io::Read;
+use std::sync::Mutex;
+
+use anyhow::{Context, Result, bail};
+use flate2::{Decompress, FlushDecompress};
+
+const ENC_RAW: i32 = 0;
+const ENC_ZRLE: i32 = 16;
+const ENC_DESKTOP_SIZE: i32 = -223;
+const TILE: usize = 64;
+
+/// The remote screen: 4 bytes per pixel, blue, green, red, alpha (255).
+pub struct Framebuffer {
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<u8>,
+}
+
+impl Framebuffer {
+    pub fn new(width: usize, height: usize) -> Framebuffer {
+        let mut data = vec![0u8; width * height * 4];
+        for px in data.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        Framebuffer { width, height, data }
+    }
+
+    /// Copies `w`×`h` BGRA pixels to (x, y).
+    fn put(&mut self, x: usize, y: usize, w: usize, h: usize, pixels: &[u8]) -> Result<()> {
+        if x + w > self.width || y + h > self.height {
+            bail!("the server sent a rectangle outside the screen");
+        }
+        for row in 0..h {
+            let dst = ((y + row) * self.width + x) * 4;
+            self.data[dst..dst + w * 4].copy_from_slice(&pixels[row * w * 4..(row + 1) * w * 4]);
+        }
+        Ok(())
+    }
+}
+
+pub struct ServerInit {
+    pub width: usize,
+    pub height: usize,
+    pub name: String,
+}
+
+fn read_u8(r: &mut impl Read) -> Result<u8> {
+    let mut b = [0u8; 1];
+    r.read_exact(&mut b)?;
+    Ok(b[0])
+}
+
+fn read_u16(r: &mut impl Read) -> Result<u16> {
+    let mut b = [0u8; 2];
+    r.read_exact(&mut b)?;
+    Ok(u16::from_be_bytes(b))
+}
+
+fn read_u32(r: &mut impl Read) -> Result<u32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_be_bytes(b))
+}
+
+fn read_vec(r: &mut impl Read, len: usize) -> Result<Vec<u8>> {
+    let mut v = vec![0u8; len];
+    r.read_exact(&mut v)?;
+    Ok(v)
+}
+
+fn read_reason(r: &mut impl Read) -> String {
+    match read_u32(r) {
+        Ok(len) if len < 4096 => read_vec(r, len as usize).map(|v| String::from_utf8_lossy(&v).into_owned()).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Version, security (None: SSH carries the connection) and the server's
+/// init message. `send` writes to the server.
+pub fn handshake(r: &mut impl Read, send: &mut impl FnMut(Vec<u8>)) -> Result<ServerInit> {
+    let mut version = [0u8; 12];
+    r.read_exact(&mut version).context("the server closed the connection")?;
+    if &version[..4] != b"RFB " {
+        bail!("this is not a VNC server");
+    }
+    send(b"RFB 003.008\n".to_vec());
+    let n = read_u8(r)?;
+    if n == 0 {
+        bail!("the server refused the connection: {}", read_reason(r));
+    }
+    let types = read_vec(r, n as usize)?;
+    if !types.contains(&1) {
+        bail!("the server wants a kind of authentication this client does not know");
+    }
+    send(vec![1]);
+    if read_u32(r)? != 0 {
+        bail!("the server refused the connection: {}", read_reason(r));
+    }
+    send(vec![1]); // shared: other viewers of the session stay connected
+    let width = read_u16(r)? as usize;
+    let height = read_u16(r)? as usize;
+    let _format = read_vec(r, 16)?;
+    let len = read_u32(r)? as usize;
+    if len > 4096 {
+        bail!("the server's name is too long");
+    }
+    let name = String::from_utf8_lossy(&read_vec(r, len)?).into_owned();
+    Ok(ServerInit { width, height, name })
+}
+
+/// What the client asks for once connected: 32-bit pixels whose bytes are
+/// blue, green, red, unused; ZRLE or raw updates; screen size changes; and
+/// a first full screen.
+pub fn setup(width: usize, height: usize) -> Vec<u8> {
+    let mut m = vec![0, 0, 0, 0];
+    m.extend_from_slice(&[32, 24, 0, 1]); // bpp, depth, little endian, true colour
+    m.extend_from_slice(&255u16.to_be_bytes());
+    m.extend_from_slice(&255u16.to_be_bytes());
+    m.extend_from_slice(&255u16.to_be_bytes());
+    m.extend_from_slice(&[16, 8, 0, 0, 0, 0]);
+    let encodings = [ENC_ZRLE, ENC_RAW, ENC_DESKTOP_SIZE];
+    m.extend_from_slice(&[2, 0]);
+    m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
+    for e in encodings {
+        m.extend_from_slice(&e.to_be_bytes());
+    }
+    m.extend_from_slice(&update_request(false, width, height));
+    m
+}
+
+pub fn update_request(incremental: bool, width: usize, height: usize) -> Vec<u8> {
+    let mut m = vec![3, incremental as u8, 0, 0, 0, 0];
+    m.extend_from_slice(&(width as u16).to_be_bytes());
+    m.extend_from_slice(&(height as u16).to_be_bytes());
+    m
+}
+
+pub fn key_event(keysym: u32, down: bool) -> Vec<u8> {
+    let mut m = vec![4, down as u8, 0, 0];
+    m.extend_from_slice(&keysym.to_be_bytes());
+    m
+}
+
+pub fn pointer_event(mask: u8, x: u16, y: u16) -> Vec<u8> {
+    let mut m = vec![5, mask];
+    m.extend_from_slice(&x.to_be_bytes());
+    m.extend_from_slice(&y.to_be_bytes());
+    m
+}
+
+pub enum ServerMessage {
+    /// The screen changed (and maybe its size).
+    Update { resized: bool },
+    Bell,
+    /// The server's clipboard (used from stage 6).
+    #[allow(dead_code)]
+    CutText(Vec<u8>),
+    Other,
+}
+
+/// Reads one message from the server and applies screen updates to `fb`.
+/// The lock is taken only while pixels are copied, not while reading.
+pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleDecoder) -> Result<ServerMessage> {
+    match read_u8(r)? {
+        0 => {
+            read_u8(r)?;
+            let n = read_u16(r)?;
+            let mut resized = false;
+            for _ in 0..n {
+                let x = read_u16(r)? as usize;
+                let y = read_u16(r)? as usize;
+                let w = read_u16(r)? as usize;
+                let h = read_u16(r)? as usize;
+                let encoding = read_u32(r)? as i32;
+                match encoding {
+                    ENC_RAW => {
+                        let mut px = read_vec(r, w * h * 4)?;
+                        for p in px.as_chunks_mut::<4>().0 {
+                            p[3] = 255;
+                        }
+                        fb.lock().unwrap().put(x, y, w, h, &px)?;
+                    }
+                    ENC_ZRLE => {
+                        let len = read_u32(r)? as usize;
+                        if len > 64 << 20 {
+                            bail!("the server sent an update that is too large");
+                        }
+                        let data = read_vec(r, len)?;
+                        let px = zrle.decode(&data, w, h)?;
+                        fb.lock().unwrap().put(x, y, w, h, &px)?;
+                    }
+                    ENC_DESKTOP_SIZE => {
+                        *fb.lock().unwrap() = Framebuffer::new(w, h);
+                        resized = true;
+                    }
+                    e => bail!("the server sent an update this client did not ask for (encoding {e})"),
+                }
+            }
+            Ok(ServerMessage::Update { resized })
+        }
+        1 => {
+            read_u8(r)?;
+            read_u16(r)?;
+            let n = read_u16(r)? as usize;
+            read_vec(r, n * 6)?;
+            Ok(ServerMessage::Other)
+        }
+        2 => Ok(ServerMessage::Bell),
+        3 => {
+            read_vec(r, 3)?;
+            let len = read_u32(r)? as usize;
+            if len > 16 << 20 {
+                bail!("the server sent too much clipboard text");
+            }
+            Ok(ServerMessage::CutText(read_vec(r, len)?))
+        }
+        t => bail!("the server sent an unknown message ({t})"),
+    }
+}
+
+/// ZRLE: one zlib stream for the whole connection, rectangles in 64×64
+/// tiles. Pixels come as 3-byte CPIXELs (blue, green, red) with the
+/// pixel format `setup` asks for.
+pub struct ZrleDecoder {
+    z: Decompress,
+    raw: Vec<u8>,
+}
+
+impl Default for ZrleDecoder {
+    fn default() -> Self {
+        ZrleDecoder { z: Decompress::new(true), raw: Vec::new() }
+    }
+}
+
+struct Cursor<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl Cursor<'_> {
+    fn u8(&mut self) -> Result<u8> {
+        let b = *self.buf.get(self.pos).context("a ZRLE update ended early")?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn pixel(&mut self) -> Result<[u8; 4]> {
+        let b = self.buf.get(self.pos..self.pos + 3).context("a ZRLE update ended early")?;
+        self.pos += 3;
+        Ok([b[0], b[1], b[2], 255])
+    }
+
+    fn run_length(&mut self) -> Result<usize> {
+        let mut len = 1;
+        loop {
+            let b = self.u8()? as usize;
+            len += b;
+            if b != 255 {
+                return Ok(len);
+            }
+        }
+    }
+}
+
+impl ZrleDecoder {
+    fn inflate(&mut self, mut input: &[u8], expected: usize) -> Result<()> {
+        self.raw.clear();
+        loop {
+            if self.raw.capacity() - self.raw.len() < 4096 {
+                self.raw.reserve(expected.max(65536));
+            }
+            let (in0, out0) = (self.z.total_in(), self.raw.len());
+            self.z.decompress_vec(input, &mut self.raw, FlushDecompress::Sync).context("a ZRLE update is damaged")?;
+            input = &input[(self.z.total_in() - in0) as usize..];
+            let room = self.raw.len() < self.raw.capacity();
+            if input.is_empty() && room {
+                return Ok(());
+            }
+            if self.z.total_in() == in0 && self.raw.len() == out0 {
+                bail!("a ZRLE update is damaged");
+            }
+        }
+    }
+
+    /// The `w`×`h` rectangle as BGRA pixels.
+    pub fn decode(&mut self, data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
+        self.inflate(data, w * h * 3 + w.div_ceil(TILE) * h.div_ceil(TILE) * 64)?;
+        let mut c = Cursor { buf: &self.raw, pos: 0 };
+        let mut out = vec![0u8; w * h * 4];
+        let mut tile: Vec<[u8; 4]> = Vec::with_capacity(TILE * TILE);
+        for ty in (0..h).step_by(TILE) {
+            for tx in (0..w).step_by(TILE) {
+                let (tw, th) = (TILE.min(w - tx), TILE.min(h - ty));
+                let n = tw * th;
+                tile.clear();
+                match c.u8()? {
+                    0 => {
+                        for _ in 0..n {
+                            tile.push(c.pixel()?);
+                        }
+                    }
+                    1 => {
+                        let p = c.pixel()?;
+                        tile.resize(n, p);
+                    }
+                    sub @ 2..=16 => {
+                        let palette = (0..sub).map(|_| c.pixel()).collect::<Result<Vec<_>>>()?;
+                        let bits = match sub {
+                            2 => 1,
+                            3..=4 => 2,
+                            _ => 4,
+                        };
+                        for _ in 0..th {
+                            let (mut byte, mut used) = (0u8, 8);
+                            for _ in 0..tw {
+                                if used == 8 {
+                                    byte = c.u8()?;
+                                    used = 0;
+                                }
+                                let i = (byte >> (8 - bits - used)) & ((1 << bits) - 1);
+                                tile.push(*palette.get(i as usize).context("a ZRLE update is damaged")?);
+                                used += bits;
+                            }
+                        }
+                    }
+                    128 => {
+                        while tile.len() < n {
+                            let p = c.pixel()?;
+                            let len = c.run_length()?;
+                            if tile.len() + len > n {
+                                bail!("a ZRLE update is damaged");
+                            }
+                            tile.resize(tile.len() + len, p);
+                        }
+                    }
+                    sub @ 130..=255 => {
+                        let palette = (0..sub - 128).map(|_| c.pixel()).collect::<Result<Vec<_>>>()?;
+                        while tile.len() < n {
+                            let i = c.u8()?;
+                            let len = if i & 128 != 0 { c.run_length()? } else { 1 };
+                            let p = *palette.get((i & 127) as usize).context("a ZRLE update is damaged")?;
+                            if tile.len() + len > n {
+                                bail!("a ZRLE update is damaged");
+                            }
+                            tile.resize(tile.len() + len, p);
+                        }
+                    }
+                    s => bail!("a ZRLE update is damaged (subencoding {s})"),
+                }
+                for (row, chunk) in tile.chunks_exact(tw).enumerate() {
+                    let dst = ((ty + row) * w + tx) * 4;
+                    out[dst..dst + tw * 4].copy_from_slice(chunk.as_flattened());
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{Compress, Compression, FlushCompress};
+
+    fn zlib(z: &mut Compress, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len() + 1024);
+        z.compress_vec(data, &mut out, FlushCompress::Sync).unwrap();
+        let mut msg = (out.len() as u32).to_be_bytes().to_vec();
+        msg.extend(out);
+        msg
+    }
+
+    #[test]
+    fn decodes_tiles_across_one_stream() {
+        let mut z = Compress::new(Compression::new(3), true);
+        let mut dec = ZrleDecoder::default();
+        // 70×2: a solid 64×2 tile, then a 6×2 palette RLE tile.
+        let mut raw = vec![1, 10, 20, 30];
+        raw.extend([130, 1, 2, 3, 4, 5, 6]); // two colours
+        raw.extend([128, 3]); // colour 0, run of 1 + 3
+        raw.extend([1]); // colour 1
+        raw.extend([128 + 1, 6]); // colour 1, run of 7
+        let data = zlib(&mut z, &raw);
+        let px = dec.decode(&data[4..], 70, 2).unwrap();
+        let at = |x: usize, y: usize| &px[(y * 70 + x) * 4..(y * 70 + x) * 4 + 4];
+        assert_eq!(at(0, 0), [10, 20, 30, 255]);
+        assert_eq!(at(63, 1), [10, 20, 30, 255]);
+        assert_eq!(at(64, 0), [1, 2, 3, 255]);
+        assert_eq!(at(67, 0), [1, 2, 3, 255]);
+        assert_eq!(at(68, 0), [4, 5, 6, 255]);
+        assert_eq!(at(69, 1), [4, 5, 6, 255]);
+
+        // The next rectangle continues the same zlib stream: a packed
+        // palette (2 colours, 1 bit per pixel, rows start on a byte).
+        let raw = vec![2, 0, 0, 0, 255, 255, 255, 0b1010_0000, 0b0101_0000];
+        let data = zlib(&mut z, &raw);
+        let px = dec.decode(&data[4..], 4, 2).unwrap();
+        assert_eq!(&px[..16], [255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255]);
+        assert_eq!(&px[16..20], [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn rejects_damaged_updates() {
+        let mut z = Compress::new(Compression::new(3), true);
+        let mut dec = ZrleDecoder::default();
+        let data = zlib(&mut z, &[130, 1, 2, 3, 4, 5, 6, 0x81, 200]); // run longer than the tile
+        assert!(dec.decode(&data[4..], 4, 4).is_err());
+    }
+
+    #[test]
+    fn handshake_and_raw_update() {
+        let mut server = b"RFB 003.008\n".to_vec();
+        server.extend([1, 1, 0, 0, 0, 0]);
+        server.extend([0, 2, 0, 1]);
+        server.extend([0u8; 16]);
+        server.extend([0, 0, 0, 4]);
+        server.extend(b"test");
+        server.extend([0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0]);
+        let mut r = &server[..];
+        let mut sent = Vec::new();
+        let init = handshake(&mut r, &mut |m| sent.extend(m)).unwrap();
+        assert_eq!((init.width, init.height, init.name.as_str()), (2, 1, "test"));
+        assert_eq!(sent, b"RFB 003.008\n\x01\x01");
+        let fb = Mutex::new(Framebuffer::new(2, 1));
+        assert!(matches!(read_message(&mut r, &fb, &mut ZrleDecoder::default()).unwrap(), ServerMessage::Update { resized: false }));
+        assert_eq!(fb.lock().unwrap().data, [0, 0, 0, 255, 1, 2, 3, 255]);
+    }
+}

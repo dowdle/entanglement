@@ -81,11 +81,43 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   uses); the Wayland keymap changes when the user switches layouts are
   followed, but not yet tested.
 
-## 4. Linux client
-- GTK4 login window: server, user, password or SSH key, desktop choice.
-- Opens the SSH connection and shows the desktop (TigerVNC's viewer at
-  first, then a built-in viewer); the session follows the window size;
-  full screen.
+## 4. Linux client — in progress
+- Done (2026-12-05): `entanglement` (crate `client`, GTK 4 + libadwaita).
+  - Login window: server (`host`, `host:port`, `[v6]:port`), user name,
+    desktop for a new session, window or full screen; remembered in
+    `~/.config/entanglement/client.conf`.
+  - The system's `ssh` runs `entanglement-connect`; VNC goes over its
+    standard input and output. ssh's questions (password, unknown host
+    key) come back through SSH_ASKPASS (the client itself, over a private
+    socket) and are shown as dialogs; a refused key or a wrong password
+    is said so. Later ssh commands share the login (ControlMaster), so
+    logging out does not ask again.
+  - Built-in viewer: raw and ZRLE, screen size changes, scaled to the
+    window with black around; keyboard (key symbols, each release matches
+    its press), buttons, wheel (whole clicks); everything held is let go
+    when the window loses focus. F8 menu: full screen, send F8,
+    disconnect, log out (asks first). Full screen grabs the desktop's
+    shortcuts.
+  - The menu key can be changed (F8–F12, Pause, none; login window or
+    `--menu-key`): inside ThinLinc, F8 never reaches the client. Full
+    screen, resting the pointer at the top edge (250 ms, top 4 pixels)
+    brings back the title bar over the picture, with a solid background;
+    it stays while its menu is open and hides when the pointer moves
+    away. Tested nested in Plasma with F9.
+  - `data/io.github.entanglement.Client.desktop`,
+    `packaging/install-client.sh`.
+  - Tested in the VM, running in bob's Plasma session (Wayland) and
+    connecting to alice's GNOME session: unknown host key (trust and
+    refuse), wrong then right password, typing every printable ASCII
+    character, shortcuts, the wheel, full screen with Super going to the
+    remote desktop, disconnect and return, log out. On a bare Xvfb
+    (no window manager) GTK's popovers do not show: test under a
+    desktop.
+- Next: the session follows the window size (VNC ExtendedDesktopSize;
+  GNOME resizes its virtual monitor when the PipeWire format changes,
+  KWin's virtual output needs its own way); the remote pointer drawn
+  locally (cursor shape as metadata) so it does not lag; only the changed
+  part of the picture uploaded.
 
 ## 5. Sound
 - Playback and microphone through the SSH connection (PipeWire's

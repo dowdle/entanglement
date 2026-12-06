@@ -1,0 +1,379 @@
+//! One connection to an Entanglement server: the system's `ssh` runs
+//! `entanglement-connect` there, and VNC goes over its standard input and
+//! output. ssh's questions (passwords, new host keys) come back to this
+//! program through SSH_ASKPASS and a private socket, and are shown in its
+//! window.
+//!
+//! SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+
+use crate::rfb::{self, Framebuffer, ServerMessage, ZrleDecoder};
+
+const ASKPASS_SOCKET: &str = "ENTANGLEMENT_ASKPASS_SOCKET";
+
+/// What the connection tells the window.
+pub enum Event {
+    /// A line from the server or ssh ("Starting your desktop session…").
+    Status(String),
+    /// ssh asks something: a password, or whether to trust a host key
+    /// (`confirm`: answer yes or no).
+    Ask { prompt: String, confirm: bool, reply: mpsc::Sender<Option<String>> },
+    Ready { name: String },
+    /// The screen changed (call `Connection::take_frame`).
+    Update,
+    Bell,
+    /// The connection ended, with the reason when it is an error.
+    Closed(Option<String>),
+}
+
+/// Where to connect: `server` is `host`, `host:port` or `[address]:port`.
+#[derive(Clone)]
+pub struct Target {
+    pub server: String,
+    pub user: String,
+}
+
+impl Target {
+    fn host_port(&self) -> Result<(String, Option<u16>)> {
+        let s = self.server.trim();
+        if s.is_empty() {
+            bail!("no server given");
+        }
+        if let Some(rest) = s.strip_prefix('[') {
+            let (host, after) = rest.split_once(']').context("a ] is missing in the server's address")?;
+            let port = match after.strip_prefix(':') {
+                Some(p) => Some(p.parse().context("the port is not a number")?),
+                None if after.is_empty() => None,
+                None => bail!("cannot read the server's address"),
+            };
+            return Ok((host.to_string(), port));
+        }
+        match s.rsplit_once(':') {
+            // One colon: host:port. More: an IPv6 address without a port.
+            Some((host, port)) if !host.contains(':') => Ok((host.to_string(), Some(port.parse().context("the port is not a number")?))),
+            _ => Ok((s.to_string(), None)),
+        }
+    }
+
+    /// `ssh` running `remote` on the server.
+    fn ssh(&self, remote: &[String], askpass: &Path) -> Result<Command> {
+        let (host, port) = self.host_port()?;
+        if host.starts_with('-') || self.user.starts_with('-') {
+            bail!("the server or user name cannot start with -");
+        }
+        let mut c = Command::new("ssh");
+        c.args(["-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "ConnectTimeout=20"]);
+        // Later commands (logging out) share the connection's login
+        // instead of asking for the password again.
+        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let path = PathBuf::from(dir).join("entanglement-ssh-%C");
+            c.args(["-o", "ControlMaster=auto", "-o", "ControlPersist=no"]);
+            c.arg("-o").arg(format!("ControlPath={}", path.display()));
+        }
+        if let Some(p) = port {
+            c.args(["-p", &p.to_string()]);
+        }
+        if !self.user.trim().is_empty() {
+            c.args(["-l", self.user.trim()]);
+        }
+        c.arg(host).arg("--").args(remote);
+        c.env("SSH_ASKPASS", std::env::current_exe()?)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env(ASKPASS_SOCKET, askpass)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // Its own process group: Ctrl+C in a terminal that started the
+        // client is not for ssh.
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        Ok(c)
+    }
+}
+
+/// The askpass side: run by ssh as `entanglement PROMPT` with
+/// ENTANGLEMENT_ASKPASS_SOCKET set; asks the client that started ssh and
+/// prints the answer. Returns the exit code.
+pub fn askpass_main(socket: &std::ffi::OsStr, prompt: &str) -> i32 {
+    let ask = || -> Result<Option<String>> {
+        let mut s = UnixStream::connect(socket)?;
+        let kind = std::env::var("SSH_ASKPASS_PROMPT").unwrap_or_default();
+        s.write_all(format!("{kind}\n{prompt}").as_bytes())?;
+        s.shutdown(std::net::Shutdown::Write)?;
+        let mut answer = String::new();
+        s.read_to_string(&mut answer)?;
+        Ok(answer.strip_prefix('1').map(str::to_string))
+    };
+    match ask() {
+        Ok(Some(a)) => {
+            println!("{a}");
+            0
+        }
+        Ok(None) => 1,
+        Err(e) => {
+            eprintln!("entanglement: {e}");
+            1
+        }
+    }
+}
+
+/// The socket ssh's askpass calls reach; removed when dropped.
+struct AskpassServer {
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+}
+
+impl AskpassServer {
+    fn start(tx: async_channel::Sender<Event>) -> Result<AskpassServer> {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let path = dir.join(format!("entanglement-askpass-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).with_context(|| format!("cannot create {}", path.display()))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                let mut s = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(_) => {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                };
+                let _ = s.set_nonblocking(false);
+                let mut text = String::new();
+                if s.read_to_string(&mut text).is_err() {
+                    continue;
+                }
+                let (kind, prompt) = text.split_once('\n').unwrap_or(("", &text));
+                // "Are you sure you want to continue connecting
+                // (yes/no/[fingerprint])?" or an agent confirmation.
+                let confirm = kind == "confirm" || prompt.contains("(yes/no");
+                let (reply, answer) = mpsc::channel();
+                if tx.send_blocking(Event::Ask { prompt: prompt.trim().to_string(), confirm, reply }).is_err() {
+                    break;
+                }
+                let a = answer.recv().ok().flatten();
+                let _ = s.write_all(match &a {
+                    Some(a) => format!("1{a}"),
+                    None => "0".into(),
+                }.as_bytes());
+            }
+        });
+        Ok(AskpassServer { path, stop })
+    }
+}
+
+impl Drop for AskpassServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub struct Connection {
+    target: Target,
+    child: Arc<Mutex<Child>>,
+    out: mpsc::Sender<Vec<u8>>,
+    fb: Arc<Mutex<Framebuffer>>,
+    pending: Arc<AtomicBool>,
+    closing: Arc<AtomicBool>,
+    askpass: AskpassServer,
+}
+
+impl Connection {
+    /// Runs `entanglement-connect ARGS` on the server and speaks VNC to it.
+    pub fn start(target: Target, args: &[String], tx: async_channel::Sender<Event>) -> Result<Connection> {
+        let askpass = AskpassServer::start(tx.clone())?;
+        let mut remote = vec!["entanglement-connect".to_string()];
+        remote.extend(args.iter().cloned());
+        let mut child = target.ssh(&remote, &askpass.path)?.spawn().context("cannot run ssh (is OpenSSH's client installed?)")?;
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let child = Arc::new(Mutex::new(child));
+
+        let (out, out_rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || writer(stdin, out_rx));
+
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        {
+            let (lines, tx) = (lines.clone(), tx.clone());
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let line = line.trim().to_string();
+                    // ssh's note after a host key was trusted.
+                    if line.is_empty() || line.starts_with("Warning: Permanently added") {
+                        continue;
+                    }
+                    let _ = tx.send_blocking(Event::Status(line.strip_prefix("entanglement: ").unwrap_or(&line).to_string()));
+                    let mut l = lines.lock().unwrap();
+                    l.push(line);
+                    if l.len() > 5 {
+                        l.remove(0);
+                    }
+                }
+            });
+        }
+
+        let fb = Arc::new(Mutex::new(Framebuffer::new(1, 1)));
+        let pending = Arc::new(AtomicBool::new(false));
+        let closing = Arc::new(AtomicBool::new(false));
+        {
+            let (fb, pending, closing, out, child) = (fb.clone(), pending.clone(), closing.clone(), out.clone(), child.clone());
+            std::thread::spawn(move || {
+                let mut ready = false;
+                let result = reader(stdout, &out, &fb, &pending, &tx, &mut ready);
+                let _ = child.lock().unwrap().wait();
+                // stderr's last lines arrive just after stdout closes.
+                std::thread::sleep(Duration::from_millis(200));
+                let reason = if closing.load(Ordering::Relaxed) {
+                    None
+                } else {
+                    let said = lines.lock().unwrap().iter().rev().find(|l| !l.starts_with("Starting") && !l.starts_with("Waiting")).cloned();
+                    let said = said.map(|l| l.strip_prefix("entanglement: ").unwrap_or(&l).to_string());
+                    match (ready, result) {
+                        (false, Err(e)) => Some(said.unwrap_or_else(|| format!("{e:#}"))),
+                        (false, Ok(())) => Some(said.unwrap_or_else(|| "The connection closed.".into())),
+                        (true, Err(e)) if !is_eof(&e) => Some(format!("The connection broke: {e:#}")),
+                        (true, _) => Some(said.unwrap_or_else(|| "The session has ended or the connection closed.".into())),
+                    }
+                };
+                let _ = tx.send_blocking(Event::Closed(reason));
+            });
+        }
+        Ok(Connection { target, child, out, fb, pending, closing, askpass })
+    }
+
+    pub fn key(&self, keysym: u32, down: bool) {
+        let _ = self.out.send(rfb::key_event(keysym, down));
+    }
+
+    pub fn pointer(&self, mask: u8, x: u16, y: u16) {
+        let _ = self.out.send(rfb::pointer_event(mask, x, y));
+    }
+
+    /// The current screen (and lets the next change be announced).
+    pub fn take_frame(&self) -> (usize, usize, Vec<u8>) {
+        self.pending.store(false, Ordering::Release);
+        let fb = self.fb.lock().unwrap();
+        (fb.width, fb.height, fb.data.clone())
+    }
+
+    /// Closes the connection; the session goes on on the server.
+    pub fn close(&self) {
+        self.closing.store(true, Ordering::Relaxed);
+        let _ = self.child.lock().unwrap().kill();
+    }
+
+    /// Logs out of the session on the server (`entanglement-connect --end`).
+    /// Runs in the background; the connection then closes by itself.
+    pub fn end_session(&self, tx: async_channel::Sender<Event>) {
+        let cmd = self.target.ssh(&["entanglement-connect".into(), "--end".into()], &self.askpass.path);
+        std::thread::spawn(move || {
+            let result = cmd.and_then(|mut c| Ok(c.stdin(Stdio::null()).output()?));
+            match result {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => {
+                    let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    let _ = tx.send_blocking(Event::Status(format!("Could not log out: {e}")));
+                }
+                Err(e) => {
+                    let _ = tx.send_blocking(Event::Status(format!("Could not log out: {e:#}")));
+                }
+            }
+        });
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn is_eof(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof)
+}
+
+fn writer(mut stdin: ChildStdin, rx: mpsc::Receiver<Vec<u8>>) {
+    while let Ok(mut m) = rx.recv() {
+        // Send what has piled up in one write.
+        while let Ok(more) = rx.try_recv() {
+            m.extend(more);
+        }
+        if stdin.write_all(&m).and_then(|_| stdin.flush()).is_err() {
+            break;
+        }
+    }
+}
+
+fn reader(
+    stdout: std::process::ChildStdout,
+    out: &mpsc::Sender<Vec<u8>>,
+    fb: &Mutex<Framebuffer>,
+    pending: &AtomicBool,
+    tx: &async_channel::Sender<Event>,
+    ready: &mut bool,
+) -> Result<()> {
+    let mut r = BufReader::with_capacity(256 * 1024, stdout);
+    let init = rfb::handshake(&mut r, &mut |m| {
+        let _ = out.send(m);
+    })?;
+    *fb.lock().unwrap() = Framebuffer::new(init.width, init.height);
+    let _ = out.send(rfb::setup(init.width, init.height));
+    *ready = true;
+    let _ = tx.send_blocking(Event::Ready { name: init.name });
+    let mut zrle = ZrleDecoder::default();
+    loop {
+        match rfb::read_message(&mut r, fb, &mut zrle)? {
+            ServerMessage::Update { resized } => {
+                let (w, h) = {
+                    let f = fb.lock().unwrap();
+                    (f.width, f.height)
+                };
+                // Ask for the next change straight away: the server sends
+                // it when there is one.
+                let _ = out.send(rfb::update_request(!resized, w, h));
+                if !pending.swap(true, Ordering::AcqRel) {
+                    let _ = tx.send_blocking(Event::Update);
+                }
+            }
+            ServerMessage::Bell => {
+                let _ = tx.send_blocking(Event::Bell);
+            }
+            ServerMessage::CutText(_) | ServerMessage::Other => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hp(s: &str) -> (String, Option<u16>) {
+        Target { server: s.into(), user: String::new() }.host_port().unwrap()
+    }
+
+    #[test]
+    fn server_addresses() {
+        assert_eq!(hp("example.org"), ("example.org".into(), None));
+        assert_eq!(hp("example.org:2222"), ("example.org".into(), Some(2222)));
+        assert_eq!(hp("[::1]:22"), ("::1".into(), Some(22)));
+        assert_eq!(hp("[::1]"), ("::1".into(), None));
+        assert_eq!(hp("fe80::1"), ("fe80::1".into(), None));
+        assert!(Target { server: "host:abc".into(), user: String::new() }.host_port().is_err());
+    }
+}

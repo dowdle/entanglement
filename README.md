@@ -7,9 +7,9 @@ up the same session later from anywhere.
 
 Inspired by how ThinLinc works, but Wayland-native and fully open source.
 
-**Status: early.** With GNOME, the server side works: log in over SSH, get
-your own headless GNOME session, disconnect, come back to it later. There
-is no client of its own yet (any VNC viewer works through a small relay).
+**Status: early.** Log in over SSH with the Linux client, get your own
+headless GNOME or KDE Plasma session, disconnect, come back to it later.
+No sound or clipboard yet.
 See [ROADMAP.md](ROADMAP.md).
 
 ## Goals
@@ -65,14 +65,15 @@ See [ROADMAP.md](ROADMAP.md).
 ## Building
 
 ```
-cargo build --release
+cargo build --release                           # everything
+cargo build --release -p entanglement-client    # only the client
 ```
 
-Needs Rust and the PipeWire development files (`pipewire-devel` on Fedora,
-`libpipewire-0.3-dev` on Debian/Ubuntu) and clang (for the PipeWire
-bindings). The program is `target/release/entanglement-agent`.
-
-Also needs the PAM development files (`pam-devel`, `libpam0g-dev`).
+The server needs Rust, the PipeWire development files (`pipewire-devel` on
+Fedora, `libpipewire-0.3-dev` on Debian/Ubuntu), clang (for the PipeWire
+bindings), the PAM development files (`pam-devel`, `libpam0g-dev`) and
+`libxkbcommon-devel`. The client needs the GTK 4 and libadwaita development
+files (`gtk4-devel libadwaita-devel`, `libgtk-4-dev libadwaita-1-dev`).
 
 ## Installing the server (by hand, until there are packages)
 
@@ -98,9 +99,26 @@ The server needs GNOME or KDE Plasma (6) and nothing running on its own
 screen is required. A user can have only one desktop session:
 GNOME and Plasma do not allow two for the same user.
 
-## Connecting (until the client exists)
+## Connecting
 
-From the client computer, with TigerVNC's viewer and socat:
+Install the client (`sudo ./packaging/install-client.sh` after building)
+and start **Entanglement**, or `entanglement user@server` (`server:port` for
+another SSH port). It uses the system's `ssh`, so `~/.ssh/config`, keys and
+the SSH agent apply; passwords and new host keys are asked in its window.
+The screen choice is a large window or full screen, sized to the screen
+the client is on; a session that is already running keeps its size and is
+scaled to fit.
+
+In the window, **F8** opens the menu: full screen, send F8, disconnect
+(the session goes on), log out of the session. Full screen, the desktop's
+own shortcuts (Super, Alt+Tab) go to the remote desktop, and resting the
+pointer at the top edge brings back the title bar with the menu and "leave
+full screen". When F8 is taken (inside a ThinLinc or another VNC session,
+whose own menu is on F8), pick another menu key in the login window or
+with `--menu-key F9` (F8–F12, Pause or None). `ENTANGLEMENT_TRACE=1` makes
+the client log pointer positions.
+
+Without the client, any VNC viewer works through socat:
 
 ```
 socat TCP-LISTEN:5900,bind=127.0.0.1 EXEC:"ssh user@server entanglement-connect"

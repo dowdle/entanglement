@@ -28,7 +28,15 @@ xdotool):
 
 - `vm/sync.sh` copies the source tree to `~/entanglement` in the VM; then
   `vm/ssh.sh 'cd entanglement && cargo build --release'`.
-- Test users: `alice` (usually GNOME) and `bob` (usually Plasma).
+- Test users: `alice` (usually GNOME) and `bob` (usually Plasma). alice
+  also accepts the password `entangle-test-1` over SSH
+  (`/etc/ssh/sshd_config.d/60-entanglement-test.conf`), to test the
+  client's password dialog.
+- The client is tested inside bob's Plasma session (GTK's popovers need a
+  real desktop): install it with `sudo packaging/install-client.sh`, start
+  bob's session with `VUSER=bob ~/view.sh connect --desktop plasma`, then
+  `ssh bob@localhost systemd-run --user --unit=ent-client
+  /usr/local/bin/entanglement alice@localhost`.
 - `vm/view-test.sh` (copy it to `~/view.sh` in the VM with
   `vm/ssh.sh 'cat > ~/view.sh' < vm/view-test.sh`; `sync.sh` leaves `vm/`
   out), run as `dev`: TigerVNC on a private Xvfb display `:5`, connected
