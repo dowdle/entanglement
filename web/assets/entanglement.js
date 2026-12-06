@@ -1,0 +1,225 @@
+// Entanglement web access: the login, then the desktop through noVNC.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import RFB from './novnc/core/rfb.js';
+import Sound, { audioContext } from './sound.js';
+
+const $ = (id) => document.getElementById(id);
+let ws = null;
+let rfb = null;
+let loggingOut = false;
+let lastError = '';
+let sound = null;
+let soundOn = localStorage.getItem('entanglement.sound') !== 'false';
+let micAllowed = localStorage.getItem('entanglement.microphone') === 'true';
+// For tests and troubleshooting (from the browser's console).
+window.entanglement = { get sound() { return sound; } };
+// What the session's clipboard and this browser's had last.
+let lastClip = '';
+
+$('host').textContent = location.hostname;
+$('user').value = localStorage.getItem('entanglement.user') || '';
+$('desktop').value = localStorage.getItem('entanglement.desktop') || '';
+($('user').value ? $('password') : $('user')).focus();
+
+function status(text, error = false) {
+    $('status').textContent = text;
+    $('status').classList.toggle('error', error);
+}
+
+function busy(on) {
+    for (const id of ['user', 'password', 'desktop', 'connect']) {
+        $(id).disabled = on;
+    }
+}
+
+function showLogin(message, error) {
+    sound?.close();
+    sound = null;
+    rfb = null;
+    ws = null;
+    $('screen').hidden = true;
+    $('screen').replaceChildren();
+    $('bar').hidden = true;
+    $('menu').hidden = true;
+    $('question').hidden = true;
+    $('form').hidden = false;
+    $('login').hidden = false;
+    document.title = 'Entanglement';
+    busy(false);
+    status(message, error);
+    $('password').focus();
+}
+
+$('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const user = $('user').value.trim();
+    localStorage.setItem('entanglement.user', user);
+    localStorage.setItem('entanglement.desktop', $('desktop').value);
+    busy(true);
+    status('Connecting…');
+    // Now, while the user clicks: browsers allow sound only then.
+    audioContext();
+    lastError = '';
+    loggingOut = false;
+    ws = new WebSocket(`wss://${location.host}/connect`);
+    ws.onopen = () => {
+        ws.send(JSON.stringify({
+            type: 'login',
+            user,
+            password: $('password').value,
+            desktop: $('desktop').value,
+            width: Math.round(window.innerWidth),
+            height: Math.round(window.innerHeight),
+        }));
+        $('password').value = '';
+    };
+    ws.onmessage = (e) => {
+        if (typeof e.data !== 'string') {
+            return;
+        }
+        const m = JSON.parse(e.data);
+        if (m.type === 'status') {
+            status(m.text);
+        } else if (m.type === 'ask') {
+            ask(m.prompt);
+        } else if (m.type === 'error') {
+            lastError = m.text;
+        } else if (m.type === 'ready') {
+            start();
+            if (m.sound) {
+                sound = new Sound();
+                sound.onMicChange = (on) => { $('mic-state').hidden = !on; };
+                sound.connect(m.sound, soundOn, micAllowed).catch((err) => console.warn('sound:', err));
+            }
+        }
+    };
+    ws.onclose = () => showLogin(lastError || 'The connection closed.', true);
+});
+
+// ssh asks something besides the password (a one-time code, say).
+function ask(prompt) {
+    $('prompt').textContent = prompt;
+    $('answer').value = '';
+    $('form').hidden = true;
+    $('question').hidden = false;
+    $('answer').focus();
+}
+
+function answer(text) {
+    ws?.send(JSON.stringify(text === null ? { type: 'answer', cancel: true } : { type: 'answer', text }));
+    $('question').hidden = true;
+    $('form').hidden = false;
+    status('Logging in…');
+}
+
+$('question').addEventListener('submit', (e) => {
+    e.preventDefault();
+    answer($('answer').value);
+});
+$('cancel').addEventListener('click', () => answer(null));
+
+// The session is there: noVNC takes the WebSocket.
+function start() {
+    $('login').hidden = true;
+    $('screen').hidden = false;
+    $('bar').hidden = false;
+    rfb = new RFB($('screen'), ws, {});
+    rfb.resizeSession = true;
+    rfb.scaleViewport = false;
+    rfb.clipViewport = false;
+    rfb.focusOnClick = true;
+    rfb.addEventListener('connect', () => rfb?.focus());
+    rfb.addEventListener('desktopname', (e) => { document.title = e.detail.name; });
+    rfb.addEventListener('disconnect', (e) => {
+        if (loggingOut) {
+            showLogin('You have logged out.');
+        } else if (e.detail.clean) {
+            showLogin('Disconnected. Your session goes on: log in again to continue.');
+        } else {
+            showLogin('The connection broke. Your session goes on: log in again to continue.', true);
+        }
+    });
+    rfb.addEventListener('clipboard', (e) => {
+        lastClip = e.detail.text;
+        $('clipboard').value = lastClip;
+        navigator.clipboard?.writeText(lastClip).catch(() => {});
+    });
+    ws.send(JSON.stringify({ type: 'start' }));
+}
+
+// This browser's clipboard goes to the session when the page is back in
+// front, where the browser lets pages read it without asking each time
+// (Chromium-based ones, once allowed). Elsewhere, the menu's clipboard.
+async function readClipboard() {
+    if (!rfb || !navigator.clipboard?.readText || !navigator.permissions) {
+        return;
+    }
+    try {
+        const p = await navigator.permissions.query({ name: 'clipboard-read' });
+        if (p.state === 'denied') {
+            return;
+        }
+        const text = await navigator.clipboard.readText();
+        if (text && text !== lastClip) {
+            lastClip = text;
+            rfb.clipboardPasteFrom(text);
+        }
+    } catch {
+        // Not offered by this browser.
+    }
+}
+window.addEventListener('focus', readClipboard);
+
+function toggleMenu(open) {
+    $('menu').hidden = !open;
+    $('menu-button').setAttribute('aria-expanded', String(open));
+    if (!open) {
+        rfb?.focus();
+    }
+}
+$('menu-button').addEventListener('click', () => toggleMenu($('menu').hidden));
+$('screen').addEventListener('pointerdown', () => toggleMenu(false));
+
+$('fullscreen').addEventListener('click', () => {
+    if (document.fullscreenElement) {
+        document.exitFullscreen();
+    } else {
+        document.documentElement.requestFullscreen().catch(() => {});
+    }
+    toggleMenu(false);
+});
+function showToggles() {
+    $('sound').setAttribute('aria-checked', String(soundOn));
+    $('microphone').setAttribute('aria-checked', String(micAllowed));
+}
+showToggles();
+$('sound').addEventListener('click', () => {
+    soundOn = !soundOn;
+    localStorage.setItem('entanglement.sound', String(soundOn));
+    sound?.setOn(soundOn);
+    showToggles();
+});
+$('microphone').addEventListener('click', () => {
+    micAllowed = !micAllowed;
+    localStorage.setItem('entanglement.microphone', String(micAllowed));
+    sound?.setMicAllowed(micAllowed);
+    showToggles();
+});
+$('ctrl-alt-del').addEventListener('click', () => {
+    rfb?.sendCtrlAltDel();
+    toggleMenu(false);
+});
+$('send-clipboard').addEventListener('click', () => {
+    lastClip = $('clipboard').value;
+    rfb?.clipboardPasteFrom(lastClip);
+    toggleMenu(false);
+});
+$('disconnect').addEventListener('click', () => rfb?.disconnect());
+$('logout').addEventListener('click', () => {
+    if (confirm('Log out of the session? Applications in it are closed, and unsaved work is lost.')) {
+        loggingOut = true;
+        ws?.send(JSON.stringify({ type: 'logout' }));
+        toggleMenu(false);
+    }
+});

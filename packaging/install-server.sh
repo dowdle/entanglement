@@ -7,6 +7,11 @@ T=target/release
 install -m 755 $T/entanglement-agent $T/entanglement-connect /usr/bin/
 install -D -m 755 $T/entanglement-session /usr/libexec/entanglement-session
 install -m 644 data/entanglement-session@.service /usr/lib/systemd/system/
+# Web access (off until enabled: systemctl enable --now entanglement-web).
+install -D -m 755 $T/entanglement-web /usr/libexec/entanglement-web
+install -m 644 data/entanglement-web.service /usr/lib/systemd/system/
+install -d -m 755 /usr/share/entanglement/web
+install -m 644 web/assets/* /usr/share/entanglement/web/
 if [ -f /etc/pam.d/system-auth ]; then
     install -m 644 data/entanglement.pam /etc/pam.d/entanglement
 else

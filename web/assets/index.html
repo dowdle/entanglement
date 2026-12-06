@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Entanglement</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="entanglement.js"></script>
+</head>
+<body>
+<main id="login">
+  <form id="form" autocomplete="on">
+    <h1>Entanglement</h1>
+    <p class="host" id="host"></p>
+    <label>User name
+      <input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    </label>
+    <label>Password
+      <input id="password" name="password" type="password" autocomplete="current-password">
+    </label>
+    <label>Desktop of a new session
+      <select id="desktop">
+        <option value="">The server's choice</option>
+        <option value="gnome">GNOME</option>
+        <option value="plasma">KDE Plasma</option>
+      </select>
+    </label>
+    <button id="connect" type="submit">Connect</button>
+    <p id="status" role="status" aria-live="polite"></p>
+  </form>
+  <form id="question" hidden>
+    <h1>Entanglement</h1>
+    <p id="prompt"></p>
+    <input id="answer" type="password" autocomplete="one-time-code">
+    <div class="buttons">
+      <button type="button" id="cancel" class="plain">Cancel</button>
+      <button type="submit">Continue</button>
+    </div>
+  </form>
+</main>
+<div id="screen" hidden></div>
+<div id="bar" hidden>
+  <button id="menu-button" title="Menu" aria-haspopup="true" aria-expanded="false">⋯<span id="mic-state" title="The session is using your microphone" hidden> 🎙</span></button>
+  <div id="menu" hidden>
+    <button id="fullscreen">Full Screen</button>
+    <button id="sound" role="menuitemcheckbox" aria-checked="true">Play Sound</button>
+    <button id="microphone" role="menuitemcheckbox" aria-checked="false">Use Microphone</button>
+    <button id="ctrl-alt-del">Send Ctrl+Alt+Del</button>
+    <label>Clipboard
+      <textarea id="clipboard" rows="4" spellcheck="false" placeholder="Text copied in the session shows here; text typed here goes to the session's clipboard."></textarea>
+    </label>
+    <button id="send-clipboard">Send to the Session's Clipboard</button>
+    <hr>
+    <button id="disconnect">Disconnect</button>
+    <button id="logout">Log Out of the Session…</button>
+  </div>
+</div>
+</body>
+</html>

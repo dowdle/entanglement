@@ -87,11 +87,29 @@ pub struct Config {
     pub disconnected_timeout: u64,
     pub desktop: Desktop,
     pub size: (u32, u32),
+    /// Web access (entanglement-web): the address and port it listens on.
+    pub web_address: String,
+    pub web_port: u16,
+    /// Its certificate and key (PEM); none: a self-signed one it makes.
+    pub web_certificate: Option<PathBuf>,
+    pub web_key: Option<PathBuf>,
+    /// The port of this computer's SSH server (web logins go through it).
+    pub ssh_port: u16,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { max_sessions: 25, disconnected_timeout: 0, desktop: Desktop::Gnome, size: (1280, 800) }
+        Config {
+            max_sessions: 25,
+            disconnected_timeout: 0,
+            desktop: Desktop::Gnome,
+            size: (1280, 800),
+            web_address: "::".into(),
+            web_port: 8443,
+            web_certificate: None,
+            web_key: None,
+            ssh_port: 22,
+        }
     }
 }
 
@@ -106,6 +124,11 @@ impl Config {
                 }
                 "desktop" => c.desktop = Desktop::parse(&v)?,
                 "size" => c.size = parse_size(&v)?,
+                "web_address" => c.web_address = v,
+                "web_port" => c.web_port = v.parse().with_context(|| format!("web_port = {v}"))?,
+                "web_certificate" => c.web_certificate = Some(v.into()),
+                "web_key" => c.web_key = Some(v.into()),
+                "ssh_port" => c.ssh_port = v.parse().with_context(|| format!("ssh_port = {v}"))?,
                 _ => bail!("unknown setting {k:?}"),
             }
         }
@@ -340,7 +363,13 @@ mod tests {
     #[test]
     fn config_file() {
         let c = Config::parse("# comment\nmax_sessions = 10\ndisconnected_timeout = 120 # two hours\ndesktop = KDE\nsize = 1920x1080\n").unwrap();
-        assert_eq!(c, Config { max_sessions: 10, disconnected_timeout: 120, desktop: Desktop::Plasma, size: (1920, 1080) });
+        assert_eq!(
+            c,
+            Config { max_sessions: 10, disconnected_timeout: 120, desktop: Desktop::Plasma, size: (1920, 1080), ..Config::default() }
+        );
+        let w = Config::parse("web_port = 443\nweb_certificate = /etc/pki/e.pem\nssh_port = 2222").unwrap();
+        assert_eq!((w.web_port, w.ssh_port, w.web_certificate.as_deref()), (443, 2222, Some(Path::new("/etc/pki/e.pem"))));
+        assert!(Config::parse("web_port = 70000").is_err());
         assert_eq!(Config::parse("").unwrap(), Config::default());
         assert!(Config::parse("max_session = 3").is_err());
         assert!(Config::parse("size = 10x10").is_err());

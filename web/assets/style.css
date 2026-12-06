@@ -1,0 +1,31 @@
+/* Entanglement web access. SPDX-License-Identifier: GPL-3.0-or-later */
+:root { color-scheme: light dark; --accent: #3584e4; --bg: #f6f5f4; --card: #fff; --fg: #1e1e1e; --muted: #6e6e6e; }
+@media (prefers-color-scheme: dark) { :root { --bg: #1e1e1e; --card: #2c2c2c; --fg: #f0f0f0; --muted: #a0a0a0; } }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; font: 15px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+main { display: flex; align-items: center; justify-content: center; min-height: 100%; padding: 1em; }
+form { background: var(--card); padding: 2em; border-radius: 12px; width: 22em; max-width: 100%;
+       box-shadow: 0 2px 12px rgb(0 0 0 / 15%); display: flex; flex-direction: column; gap: .9em; }
+h1 { margin: 0; font-size: 1.5em; font-weight: 700; }
+.host { margin: -.6em 0 .2em; color: var(--muted); }
+label { display: flex; flex-direction: column; gap: .3em; font-weight: 600; font-size: .9em; }
+input, select, textarea { font: inherit; font-weight: normal; padding: .5em .6em; border: 1px solid #8884; border-radius: 6px;
+       background: var(--bg); color: var(--fg); }
+button { font: inherit; font-weight: 600; padding: .55em 1em; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
+button:disabled { opacity: .6; cursor: default; }
+button.plain { background: #8883; color: var(--fg); }
+.buttons { display: flex; justify-content: flex-end; gap: .6em; }
+#status { margin: 0; min-height: 1.4em; color: var(--muted); }
+#status.error { color: #e01b24; }
+#screen { position: fixed; inset: 0; background: #000; }
+#bar { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; flex-direction: column; align-items: center; }
+#menu-button { padding: 0 1.2em; height: 1.3em; line-height: 1; border-radius: 0 0 8px 8px; background: rgb(40 40 40 / 75%); opacity: .5; }
+#menu-button:hover, #menu-button[aria-expanded="true"] { opacity: 1; }
+#menu { margin-top: .3em; background: var(--card); color: var(--fg); padding: .8em; border-radius: 10px; width: 20em;
+        box-shadow: 0 2px 16px rgb(0 0 0 / 35%); display: flex; flex-direction: column; gap: .5em; }
+#menu button { background: none; color: var(--fg); text-align: left; font-weight: normal; padding: .45em .6em; }
+#menu button:hover { background: #8883; }
+#menu button[aria-checked]::before { content: ""; display: inline-block; width: 1.4em; }
+#menu button[aria-checked="true"]::before { content: "✓"; }
+#menu hr { width: 100%; border: 0; border-top: 1px solid #8884; margin: .2em 0; }
+[hidden] { display: none !important; }

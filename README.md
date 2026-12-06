@@ -61,7 +61,12 @@ See [ROADMAP.md](ROADMAP.md).
   client's window, and sends the pointer's shape so viewers draw it
   without lag. It is the only part that knows GNOME from Plasma.
 - **Client:** a GTK4 login window that opens the SSH connection and shows
-  the desktop. Later, a browser client (noVNC) behind an HTTPS login.
+  the desktop.
+- **Web access** (`entanglement-web.service`, off until enabled): an HTTPS
+  login page and the desktop in the browser (noVNC). It logs users in by
+  running `ssh USER@localhost entanglement-connect` with their password,
+  so the SSH server's rules (passwords, two-factor codes, who may log in)
+  apply, and it runs as an unprivileged dynamic user.
 
 ## Building
 
@@ -72,8 +77,9 @@ cargo build --release -p entanglement-client    # only the client
 
 The server needs Rust, the PipeWire development files (`pipewire-devel` on
 Fedora, `libpipewire-0.3-dev` on Debian/Ubuntu), clang (for the PipeWire
-bindings), the PAM development files (`pam-devel`, `libpam0g-dev`) and
-`libxkbcommon-devel`. The client needs the GTK 4 (4.16 or newer) and
+bindings), the PAM development files (`pam-devel`, `libpam0g-dev`),
+`libxkbcommon-devel` and, for web access, Opus (`opus-devel`,
+`libopus-dev`). The client needs the GTK 4 (4.16 or newer) and
 libadwaita (1.5 or newer) development files (`gtk4-devel libadwaita-devel`,
 `libgtk-4-dev libadwaita-1-dev`).
 
@@ -89,7 +95,8 @@ installs:
 | `/usr/lib/systemd/system/entanglement-session@.service` | one per user's session |
 | `/etc/pam.d/entanglement` | account checks and the session; no password (SSH did that) |
 | `/usr/share/polkit-1/rules.d/49-entanglement.rules` | see below |
-| `/etc/entanglement/entanglement.conf` | session limit (25), disconnected timeout, default desktop and size |
+| `/etc/entanglement/entanglement.conf` | session limit (25), disconnected timeout, default desktop and size; web access port and certificate |
+| `/usr/libexec/entanglement-web`, `/usr/lib/systemd/system/entanglement-web.service`, `/usr/share/entanglement/web/` | web access (off until enabled) |
 
 The polkit rules let users start and end their own session, and quietly
 refuse firmware, software-source, network and power actions to everyone
@@ -98,8 +105,9 @@ sessions do not ask for administrator passwords. Over SSH this means
 administrators use sudo for these.
 
 The server needs GNOME or KDE Plasma (6) and nothing running on its own
-screen is required. For shared folders it needs sshfs. A user can have only one desktop session:
-GNOME and Plasma do not allow two for the same user.
+screen is required. For shared folders it needs sshfs; for web access,
+noVNC (`novnc`). A user can have only one desktop session: GNOME and
+Plasma do not allow two for the same user.
 
 ## Connecting
 
@@ -159,7 +167,39 @@ plasma --size 1920x1080` (the default desktop and size are set in
 `/etc/entanglement/entanglement.conf`). `ssh user@server entanglement-connect --status` shows the
 session, `--end` logs out of it.
 
-Logs: `journalctl -t entanglement-session` (the session, the agent and the
+### In a browser
+
+On the server, as root: `systemctl enable --now entanglement-web`, and
+open its port in the firewall (`firewall-cmd --add-port=8443/tcp
+--permanent && firewall-cmd --reload`). Users then go to
+`https://SERVER:8443/` and log in with the same user name and password as
+over SSH; the SSH server must allow password (or keyboard-interactive)
+logins from the server itself (`Match Address 127.0.0.1,::1` in
+`sshd_config` can allow them only there). Other questions the SSH server
+asks, such as a one-time code, are shown on the page.
+
+Without `web_certificate` and `web_key` in `entanglement.conf`, the
+service makes a self-signed certificate, which browsers warn about; the
+comments in `entanglement-web.service` show how to give it one only root
+can read (Let's Encrypt). After 10 failed logins from one address in 15
+minutes, logins from it are refused for a while.
+
+In the browser, the session follows the window's size; the tab at the
+top of the screen opens a menu (full screen, Ctrl+Alt+Del, the clipboard,
+disconnecting and logging out). Text copied in the session goes to the
+browser's clipboard. Text copied on the client computer goes to the
+session when the page comes back to the front in Chromium-based browsers
+(after allowing it once); in others, through the menu's clipboard box.
+Sound plays in the browser (**Play Sound** in the menu, on unless
+turned off) and, after **Use Microphone** is turned on, the browser's
+microphone is used while an application in the session records (the
+browser asks for permission first; 🎙 on the menu tab shows when it is
+in use). Sound goes as Opus where the browser has WebCodecs (current
+Chromium-based browsers, Firefox, Safari), and uncompressed otherwise.
+Shared folders are not available in the browser.
+
+Logs: `journalctl -u entanglement-web` (web logins) and
+`journalctl -t entanglement-session` (the session, the agent and the
 desktop). `Environment=ENTANGLEMENT_TRACE=1` in a drop-in for
 `entanglement-session@.service` logs every input event and screen update.
 

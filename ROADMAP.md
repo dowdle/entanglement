@@ -230,9 +230,59 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
 
 ## 7. Web client
 - HTTPS login page served by the server; the desktop in the browser
-  (noVNC); sound over a WebSocket (Opus).
+  (noVNC): done (part 1).
+  - `entanglement-web` (new crate `web`): tokio, rustls (aws-lc-rs,
+    post-quantum key exchange preferred), a self-signed certificate made
+    with rcgen unless one is configured; HTTP/1.1 for the page (from
+    /usr/share/entanglement/web) and noVNC's `core/` and `vendor/` (from
+    the system's novnc package), with a strict Content-Security-Policy.
+  - Logins: a WebSocket at /connect (only from the site's own origin); the
+    service runs `ssh -l USER localhost entanglement-connect` (pinned host
+    keys from /etc/ssh, no public keys or agent, one password prompt), with
+    itself as SSH_ASKPASS: the password is answered once, other questions
+    go to the page. Each login has its own ssh control socket, used only
+    to log out. Failed logins are slowed down, and refused after 10 from
+    one address in 15 minutes.
+  - Then the WebSocket carries VNC (noVNC takes it over); the page sends
+    `{"type":"logout"}` as text.
+  - systemd: DynamicUser, StateDirectory, RuntimeDirectory, no
+    capabilities, ProtectSystem=strict and the like.
+  - Tested in the VM with Chromium: wrong and right passwords, the
+    lockout, GNOME in the browser at the window's size, following window
+    resizes, keyboard and mouse, the clipboard both ways (session → browser
+    clipboard; menu box → session), disconnecting and logging in again to
+    the same session, logging out.
+- Sound in the browser over a WebSocket (Opus); the microphone: done
+  (part 2).
+  - The login's "ready" message carries a ticket (32 random bytes, for
+    that login only, once); with it, a WebSocket at /sound makes the
+    service open a second VNC connection through the login's ssh control
+    socket (no second password) that asks only for QEMU audio and the
+    microphone (it skips the one picture it gets, ZRLE).
+  - Opus (libopus in the service: 20 ms packets, 128 kbit/s stereo; the
+    microphone 32 kbit/s mono, decoded back to PCM for the agent) where
+    the browser has WebCodecs, 16-bit PCM otherwise. The page plays
+    through an AudioWorklet with a small buffer (60 ms before starting,
+    at most 300 ms, then cut to 100 ms), and records the microphone with
+    another.
+  - Menu: Play Sound, Use Microphone (off until chosen), remembered in
+    the browser.
+  - Tested in the VM with Chromium (read through its DevTools protocol,
+    `vm/cdp.py`): a 440 Hz tone at 0.244 arrives at 0.2496 with Opus and
+    exactly 0.2441 as PCM, at the right length; Play Sound off stops it;
+    the fake microphone's beeps reach the session's recording from 0.7 s,
+    and it is let go when recording stops; sound goes on across window
+    resizes; nothing is left after logging out.
 - Faster video (H.264, hardware encoding where available).
 
 ## 8. Packages and administration
 - RPM and .deb packages, a configuration file, a list of sessions with
   "end session" for the administrator.
+
+## Known limits
+
+- Only characters the session's keyboard layout has can be typed (the
+  agent maps key symbols to the layout's keys): with a US layout, "é" from
+  a French keyboard is lost. Fix: type such characters through a spare key
+  given the symbol for the moment, or make the session's layout follow the
+  client's.
