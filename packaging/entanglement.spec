@@ -37,6 +37,7 @@ Summary:        Entanglement server: desktop sessions for users who connect over
 Requires:       (gnome-shell or plasma-workspace)
 Requires:       pipewire
 Requires:       polkit
+Requires:       hicolor-icon-theme
 Requires:       systemd
 Recommends:     openssh-server
 Recommends:     fuse-sshfs
@@ -150,6 +151,7 @@ fi
 %config(noreplace) %{_sysconfdir}/entanglement/entanglement.conf
 %{_datadir}/polkit-1/rules.d/49-entanglement.rules
 %{_datadir}/applications/io.github.entanglement.Agent.desktop
+%{_datadir}/icons/hicolor/scalable/apps/io.github.entanglement.Agent.svg
 %dir %{_datadir}/gnome-shell
 %dir %{_datadir}/gnome-shell/modes
 %{_datadir}/gnome-shell/modes/entanglement.json
@@ -168,6 +170,7 @@ fi
 %{_bindir}/entanglement
 %{_datadir}/applications/io.github.entanglement.Client.desktop
 %{_datadir}/icons/hicolor/scalable/apps/io.github.entanglement.Client.svg
+%{_metainfodir}/io.github.entanglement.Client.metainfo.xml
 %{_mandir}/man1/entanglement.1*
 
 %changelog

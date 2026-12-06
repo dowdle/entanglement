@@ -171,7 +171,15 @@ impl Login {
     fn build(app: &adw::Application, s: &Settings) -> Login {
         let window = adw::ApplicationWindow::builder().application(app).title("Entanglement").default_width(460).build();
         let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
+        let header = adw::HeaderBar::new();
+        let menu = gio::Menu::new();
+        menu.append(Some("About Entanglement"), Some("win.about"));
+        header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text("Main Menu").build());
+        view.add_top_bar(&header);
+        let about = gio::SimpleAction::new("about", None);
+        let w = window.clone();
+        about.connect_activate(move |_, _| show_about(&w));
+        window.add_action(&about);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
         for m in ["top", "bottom", "start", "end"] {
             body.set_property(&format!("margin-{m}"), 24);
@@ -180,6 +188,7 @@ impl Login {
         title.add_css_class("title-1");
         let sub = gtk::Label::new(Some("Your desktop on a server, over SSH"));
         sub.add_css_class("dim-label");
+        body.append(&logo());
         body.append(&title);
         body.append(&sub);
 
@@ -854,6 +863,36 @@ impl Ui {
             glib::ControlFlow::Continue
         });
     }
+}
+
+/// The About dialog: the logo (the app icon), version and licence.
+fn show_about(parent: &impl IsA<gtk::Widget>) {
+    let about = adw::AboutDialog::builder()
+        .application_icon("io.github.entanglement.Client")
+        .application_name("Entanglement")
+        .version(env!("CARGO_PKG_VERSION"))
+        .comments("Your own GNOME or KDE Plasma desktop on a server, over SSH: disconnect, and pick up the same session later from anywhere.")
+        .developer_name("The Entanglement developers")
+        .license_type(gtk::License::Gpl30)
+        .build();
+    about.present(Some(parent));
+}
+
+/// The logo, 72 pixels: from the icon theme (installed with the client),
+/// else the copy built in (running from the source tree; a PNG at twice the
+/// size, since GTK itself reads no SVG).
+fn logo() -> gtk::Image {
+    const NAME: &str = "io.github.entanglement.Client";
+    let themed = gdk::Display::default().is_some_and(|d| gtk::IconTheme::for_display(&d).has_icon(NAME));
+    // Decoration: the title below it says the name.
+    let b = gtk::Image::builder().pixel_size(72).accessible_role(gtk::AccessibleRole::Presentation);
+    if !themed {
+        let png = glib::Bytes::from_static(include_bytes!("../logo-144.png"));
+        if let Ok(t) = gdk::Texture::from_bytes(&png) {
+            return b.paintable(&t).build();
+        }
+    }
+    b.icon_name(NAME).build()
 }
 
 impl Viewer {

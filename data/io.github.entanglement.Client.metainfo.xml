@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<component type="desktop-application">
+  <id>io.github.entanglement.Client</id>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Entanglement</name>
+  <summary>Your desktop on a server, over SSH</summary>
+  <developer id="io.github.entanglement">
+    <name>The Entanglement developers</name>
+  </developer>
+  <description>
+    <p>
+      Entanglement gives you your own GNOME or KDE Plasma desktop running
+      on a Linux server. Log in over SSH, work, disconnect, and pick up the
+      same session later from anywhere.
+    </p>
+    <ul>
+      <li>Sound and microphone</li>
+      <li>Copy and paste with the session</li>
+      <li>Share a folder of this computer with the session</li>
+      <li>The session follows the window size; full screen</li>
+      <li>H.264 for moving pictures where the computers can</li>
+    </ul>
+    <p>
+      The server needs Entanglement's server package.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.entanglement.Client.desktop</launchable>
+  <categories>
+    <category>Network</category>
+    <category>RemoteAccess</category>
+  </categories>
+  <keywords>
+    <keyword>remote desktop</keyword>
+    <keyword>VNC</keyword>
+    <keyword>SSH</keyword>
+    <keyword>ThinLinc</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-05"/>
+  </releases>
+</component>

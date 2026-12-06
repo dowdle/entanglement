@@ -32,6 +32,7 @@ esac
 install -D -m 644 data/49-entanglement.rules "$D/usr/share/polkit-1/rules.d/49-entanglement.rules"
 # KWin lets the agent use its screen casting, input and clipboard protocols.
 install -D -m 644 data/io.github.entanglement.Agent.desktop "$D/usr/share/applications/io.github.entanglement.Agent.desktop"
+install -D -m 644 data/icons/io.github.entanglement.Agent.svg "$D/usr/share/icons/hicolor/scalable/apps/io.github.entanglement.Agent.svg"
 install -D -m 644 data/entanglement.conf "$D/etc/entanglement/entanglement.conf"
 install -D -m 644 data/entanglement-gnome-shell-mode.json "$D/usr/share/gnome-shell/modes/entanglement.json"
 install -D -m 644 data/man/entanglement-connect.1 "$D/usr/share/man/man1/entanglement-connect.1"
@@ -49,4 +50,5 @@ install -m 644 web/assets/* "$D/usr/share/entanglement/web/"
 install -D -m 755 "$T/entanglement" "$D/usr/bin/entanglement"
 install -D -m 644 data/io.github.entanglement.Client.desktop "$D/usr/share/applications/io.github.entanglement.Client.desktop"
 install -D -m 644 data/icons/io.github.entanglement.Client.svg "$D/usr/share/icons/hicolor/scalable/apps/io.github.entanglement.Client.svg"
+install -D -m 644 data/io.github.entanglement.Client.metainfo.xml "$D/usr/share/metainfo/io.github.entanglement.Client.metainfo.xml"
 install -D -m 644 data/man/entanglement.1 "$D/usr/share/man/man1/entanglement.1"
