@@ -184,8 +184,49 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   measurement.
 
 ## 6. Clipboard and files
-- Copy and paste between the client and the session.
-- Sharing a folder of the client computer with the session.
+- Copy and paste (text) between the client and the session: done.
+  - VNC's Extended Clipboard (pseudo-encoding 0xc0a1e5ce: capabilities,
+    notify, request, provide, peek; UTF-8 with CRLF and a NUL, zlib), the
+    old Latin-1 cut text for viewers without it. Works with TigerVNC
+    (which takes a notice only while its window has focus).
+  - GNOME: Mutter's remote desktop session (EnableClipboard,
+    SelectionOwnerChanged/SelectionRead, SetSelection,
+    SelectionTransfer/SelectionWrite/SelectionWriteDone). Its MIME list
+    comes wrapped in a structure, `(as)`, and its pipes are non-blocking.
+  - Plasma: `ext_data_control_v1` (KWin gives it to any client); the
+    agent's own selection carries an extra type so it is not read back.
+  - The agent keeps the last text and where it came from: a viewer's copy
+    is not sent back to it, and the session's report of the agent's own
+    change is dropped.
+  - Client: the GTK clipboard; its text goes to the session while the
+    viewer window is active (copies made meanwhile in other applications
+    go when it becomes active again).
+  - Tested in the VM: Plasma ↔ TigerVNC (`wl-copy`/`wl-paste`, `xclip`),
+    GNOME ↔ TigerVNC through GNOME Text Editor (`wl-copy` cannot work on
+    a headless GNOME: no keyboard), and the client in bob's session ↔
+    alice's GNOME session, both ways, with non-ASCII text and line ends.
+  - Later: other formats (HTML, images), primary selection; a menu switch
+    to turn clipboard sharing off.
+- Sharing a folder of the client computer with the session: done.
+  - The client runs OpenSSH's `sftp-server` in a bubblewrap sandbox
+    (`--unshare-all`; /usr and a few /etc files read-only, the folder at
+    /shared); the SFTP conversation goes in Entanglement messages
+    (pseudo-encoding `ENC_ENT_FILES` -0x456e7402; message 230: server
+    "files" 2, data 3, status 4; client share 1, data 2, stop 3, each with
+    a share id); the agent mounts it with `sshfs -o passive` at
+    `~/Entanglement/NAME` (a free name; stale mounts are unmounted first)
+    and unmounts it when the share stops or the viewer disconnects.
+  - Menu: Share a Folder… (the desktop's folder chooser) and Stop Sharing
+    the Folder; the folder is remembered for later connections.
+  - Tested in the VM: the client in bob's Plasma session sharing with
+    alice's session: reading, writing, folders, renames, 20 MB both ways
+    (same checksum), files owned by the session's user; changing the
+    folder and stopping from the menu; the client killed (the mount and
+    all processes go away); and `sftp -D` with the client's exact sandbox
+    command cannot read the home folder or /etc/shadow, or write outside
+    the folder. The mount works the same on GNOME (it is the agent's, not
+    the desktop's), but was only tried on Plasma.
+  - Later: several folders, read-only shares, printers.
 
 ## 7. Web client
 - HTTPS login page served by the server; the desktop in the browser

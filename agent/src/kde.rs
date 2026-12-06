@@ -3,6 +3,10 @@
 //! goes through `org_kde_kwin_fake_input`, and the keyboard layout comes
 //! from the seat's keyboard (to turn VNC key symbols into key codes).
 //!
+//! The clipboard goes through `ext_data_control_v1` (KWin gives it to
+//! every client): the agent reads each new selection that has text, and
+//! offers a viewer's text as the selection.
+//!
 //! Resizing: KWin's virtual output takes another mode (kscreen-doctor),
 //! but keeps rendering itself at its first size; a screen cast of the
 //! region the output covers is drawn at the new size, so after a resize the
@@ -25,7 +29,20 @@ use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_stream_uns
 };
 use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1 as Screencast;
 
+use wayland_protocols::ext::data_control::v1::client::{
+    ext_data_control_device_v1::{self as dc_device, ExtDataControlDeviceV1 as DcDevice},
+    ext_data_control_manager_v1::ExtDataControlManagerV1 as DcManager,
+    ext_data_control_offer_v1::{self as dc_offer, ExtDataControlOfferV1 as DcOffer},
+    ext_data_control_source_v1::{self as dc_source, ExtDataControlSourceV1 as DcSource},
+};
+
+use crate::clipboard::{Clipboard, Desktop, MAX_TEXT};
 use crate::input::{Axis, Input};
+
+/// Text types offered and taken, best first.
+const TEXT_TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
+/// Marks the agent's own selection, so it is not read back.
+const OWN_TYPE: &str = "application/x-entanglement";
 
 /// The pointer comes as metadata of the stream (zkde_screencast's pointer
 /// mode 4), and viewers draw it.
@@ -81,6 +98,10 @@ struct State {
     current: Arc<Mutex<Option<Stream>>>,
     /// Once running, where new streams' nodes (or errors) go.
     new_nodes: Option<mpsc::Sender<Result<u32, String>>>,
+    data_control: Option<DcManager>,
+    clipboard: Option<Arc<Clipboard>>,
+    /// The current selection (destroyed when the next one comes).
+    offer: Option<DcOffer>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -91,6 +112,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 "wl_seat" if s.seat.is_none() => s.seat = Some(reg.bind(name, version.min(7), qh, ())),
                 "zkde_screencast_unstable_v1" => s.screencast = Some(reg.bind(name, version.min(4), qh, ())),
                 "org_kde_kwin_fake_input" => s.fake = Some(reg.bind(name, version.min(5), qh, ())),
+                "ext_data_control_manager_v1" => s.data_control = Some(reg.bind(name, 1, qh, ())),
                 _ => {}
             }
         }
@@ -176,7 +198,102 @@ macro_rules! ignore_events {
         }
     )*};
 }
-ignore_events!(Screencast, FakeInput);
+ignore_events!(Screencast, FakeInput, DcManager);
+
+impl Dispatch<DcDevice, ()> for State {
+    fn event(s: &mut Self, _: &DcDevice, ev: dc_device::Event, _: &(), conn: &Connection, _: &QueueHandle<Self>) {
+        match ev {
+            dc_device::Event::Selection { id } => {
+                use wayland_client::Proxy;
+                if let Some(old) = s.offer.take() {
+                    old.destroy();
+                }
+                let Some(offer) = id else { return };
+                let types = offer.data::<Mutex<Vec<String>>>().map(|m| m.lock().unwrap().clone()).unwrap_or_default();
+                if crate::trace() {
+                    eprintln!("clipboard: the session's selection has {types:?}");
+                }
+                let mime = TEXT_TYPES.iter().find(|t| types.iter().any(|m| m == *t));
+                if let (Some(mime), Some(clip), false) = (mime, &s.clipboard, types.iter().any(|t| t == OWN_TYPE)) {
+                    read_offer(&offer, mime, conn, clip.clone());
+                }
+                s.offer = Some(offer);
+            }
+            dc_device::Event::PrimarySelection { id: Some(offer) } => offer.destroy(),
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(State, DcDevice, [
+        dc_device::EVT_DATA_OFFER_OPCODE => (DcOffer, Mutex::new(Vec::new())),
+    ]);
+}
+
+/// Reads the selection's text in a thread of its own (the application
+/// that has it may be slow, or be this agent).
+fn read_offer(offer: &DcOffer, mime: &str, conn: &Connection, clip: Arc<Clipboard>) {
+    use std::io::Read;
+    use std::os::fd::AsFd;
+    let Ok((mut r, w)) = std::io::pipe() else { return };
+    offer.receive(mime.into(), w.as_fd());
+    let _ = conn.flush();
+    drop(w);
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if (&mut r).take(MAX_TEXT as u64).read_to_end(&mut bytes).is_ok() {
+            clip.session_copied(String::from_utf8_lossy(&bytes).into_owned());
+        }
+    });
+}
+
+impl Dispatch<DcOffer, Mutex<Vec<String>>> for State {
+    fn event(_: &mut Self, _: &DcOffer, ev: dc_offer::Event, types: &Mutex<Vec<String>>, _: &Connection, _: &QueueHandle<Self>) {
+        if let dc_offer::Event::Offer { mime_type } = ev {
+            types.lock().unwrap().push(mime_type);
+        }
+    }
+}
+
+impl Dispatch<DcSource, ()> for State {
+    fn event(s: &mut Self, source: &DcSource, ev: dc_source::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match ev {
+            // An application pastes the viewer's text.
+            dc_source::Event::Send { fd, .. } => {
+                let text = s.clipboard.as_ref().and_then(|c| c.current().1);
+                std::thread::spawn(move || {
+                    use std::io::Write;
+                    if let Some(t) = text {
+                        let _ = std::fs::File::from(fd).write_all(t.as_bytes());
+                    }
+                });
+            }
+            dc_source::Event::Cancelled => source.destroy(),
+            _ => {}
+        }
+    }
+}
+
+/// Puts text on Plasma's clipboard: a data source that gives it when an
+/// application pastes.
+struct KdeClipboard {
+    conn: Connection,
+    manager: DcManager,
+    device: DcDevice,
+    qh: QueueHandle<State>,
+}
+
+impl Desktop for KdeClipboard {
+    fn set_text(&self, _text: &str) {
+        let source = self.manager.create_data_source(&self.qh, ());
+        for t in TEXT_TYPES.iter().chain([&OWN_TYPE]) {
+            source.offer(t.to_string());
+        }
+        self.device.set_selection(Some(&source));
+        if let Err(e) = self.conn.flush() {
+            eprintln!("clipboard: {e}");
+        }
+    }
+}
 
 impl Dispatch<wl_output::WlOutput, ()> for State {
     fn event(s: &mut Self, _: &wl_output::WlOutput, ev: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
@@ -228,7 +345,7 @@ fn user_environment(name: &str) -> Option<String> {
 impl Session {
     /// `width`×`height`: the size KWin was started with (its output is
     /// drawn at that size).
-    pub fn start(width: u32, height: u32) -> Result<Session> {
+    pub fn start(width: u32, height: u32, clipboard: Arc<Clipboard>) -> Result<Session> {
         let socket = wayland_socket()?;
         let stream = UnixStream::connect(&socket).with_context(|| format!("cannot connect to KWin at {}", socket.display()))?;
         let conn = Connection::from_socket(stream)?;
@@ -268,6 +385,14 @@ impl Session {
         conn.flush()?;
 
         let input = KdeInput { conn: conn.clone(), fake, keys: st.keys.clone(), held: Mutex::new(HashMap::new()) };
+        match (st.data_control.clone(), st.seat.clone()) {
+            (Some(manager), Some(seat)) => {
+                let device = manager.get_data_device(&seat, &qh, ());
+                st.clipboard = Some(clipboard.clone());
+                clipboard.set_desktop(Box::new(KdeClipboard { conn: conn.clone(), manager, device, qh: qh.clone() }));
+            }
+            _ => eprintln!("KWin offers no clipboard access (ext_data_control_v1): no copy and paste"),
+        }
         let (tx, nodes) = mpsc::channel();
         st.new_nodes = Some(tx);
         let screen = Screen { conn: conn.clone(), screencast: sc, qh: qh.clone(), current: st.current.clone(), nodes, socket };

@@ -36,6 +36,11 @@ pub enum Event {
     Update,
     /// The remote pointer looks different.
     Cursor(rfb::PointerShape),
+    /// The session copied text.
+    Clipboard(String),
+    /// The shared folder is in the session at this path, or could not be
+    /// shared (or no longer is), and why.
+    Folder(Result<String, String>),
     Bell,
     /// The connection ended, with the reason when it is an error.
     Closed(Option<String>),
@@ -208,7 +213,92 @@ pub struct Connection {
     resizable: Arc<AtomicBool>,
     /// The sound is wanted, and the server can send it.
     sound: Arc<SoundState>,
+    clip: Arc<ClipState>,
+    files: Arc<FileState>,
     askpass: AskpassServer,
+}
+
+/// The shared folder.
+#[derive(Default)]
+struct FileState {
+    /// The server can mount folders.
+    offered: AtomicBool,
+    /// The folder the user shares.
+    folder: Mutex<Option<PathBuf>>,
+    /// The share in progress: its id and the server of the folder.
+    serving: Mutex<Option<(u8, crate::files::FolderServer)>>,
+    next_id: std::sync::atomic::AtomicU8,
+}
+
+impl FileState {
+    /// Stops the current share and starts the chosen folder's (once the
+    /// server can take it).
+    fn update(&self, out: &mpsc::Sender<Vec<u8>>, tx: &async_channel::Sender<Event>) {
+        if let Some((id, server)) = self.serving.lock().unwrap().take() {
+            let _ = out.send(rfb::unshare(id));
+            drop(server);
+        }
+        if !self.offered.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(folder) = self.folder.lock().unwrap().clone() else { return };
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let sender = out.clone();
+        let started = crate::files::FolderServer::start(&folder, move |data| {
+            if data.is_empty() {
+                let _ = sender.send(rfb::unshare(id));
+                return false;
+            }
+            data.chunks(60 << 10).all(|c| sender.send(rfb::share_data(id, c)).is_ok())
+        });
+        match started {
+            Ok(server) => {
+                *self.serving.lock().unwrap() = Some((id, server));
+                let _ = out.send(rfb::share(id, &crate::files::folder_name(&folder)));
+            }
+            Err(e) => {
+                let _ = tx.send_blocking(Event::Folder(Err(format!("{e:#}"))));
+            }
+        }
+    }
+}
+
+/// The clipboard as this connection knows it.
+#[derive(Default)]
+struct ClipState {
+    /// The server's Extended Clipboard capabilities (0: none, or not yet).
+    caps: std::sync::atomic::AtomicU32,
+    /// The server has no Extended Clipboard: the old cut text is used.
+    plain: AtomicBool,
+    /// The text on either side last (what the client copied, or what the
+    /// session copied): the same text is not sent back.
+    text: Mutex<Option<String>>,
+    /// The client copied this and the server is not told yet.
+    pending: AtomicBool,
+}
+
+impl ClipState {
+    /// Tells the server the client has text (or gives it).
+    fn announce(&self, out: &mpsc::Sender<Vec<u8>>) {
+        use crate::clipboard::*;
+        let caps = self.caps.load(Ordering::Relaxed);
+        let plain = self.plain.load(Ordering::Relaxed);
+        if caps == 0 && !plain {
+            return;
+        }
+        let Some(text) = self.text.lock().unwrap().clone() else { return };
+        if !self.pending.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let m = if plain {
+            cut_text(&text)
+        } else if caps & NOTIFY != 0 {
+            message(NOTIFY | TEXT, &[])
+        } else {
+            provide(&text)
+        };
+        let _ = out.send(m);
+    }
 }
 
 #[derive(Default)]
@@ -242,7 +332,15 @@ impl Connection {
     /// Runs `entanglement-connect ARGS` on the server and speaks VNC to it.
     /// `sound`: play the session's sound; `mic`: let it use the
     /// microphone.
-    pub fn start(target: Target, args: &[String], sound: bool, mic: bool, tx: async_channel::Sender<Event>) -> Result<Connection> {
+    /// `folder`: share it with the session.
+    pub fn start(
+        target: Target,
+        args: &[String],
+        sound: bool,
+        mic: bool,
+        folder: Option<PathBuf>,
+        tx: async_channel::Sender<Event>,
+    ) -> Result<Connection> {
         let askpass = AskpassServer::start(tx.clone())?;
         let mut remote = vec!["entanglement-connect".to_string()];
         remote.extend(args.iter().cloned());
@@ -285,16 +383,29 @@ impl Connection {
             mic_name: format!("Microphone for {}", target.server),
             ..Default::default()
         });
+        let clip = Arc::new(ClipState::default());
+        let files = Arc::new(FileState { folder: Mutex::new(folder), ..Default::default() });
         {
-            let (fb, pending, closing, out, child, resizable, sound) =
-                (fb.clone(), pending.clone(), closing.clone(), out.clone(), child.clone(), resizable.clone(), sound_state.clone());
+            let (fb, pending, closing, out, child, resizable, sound, clip, files) = (
+                fb.clone(),
+                pending.clone(),
+                closing.clone(),
+                out.clone(),
+                child.clone(),
+                resizable.clone(),
+                sound_state.clone(),
+                clip.clone(),
+                files.clone(),
+            );
             let name = format!("Sound from {}", target.server);
             std::thread::spawn(move || {
                 let mut ready = false;
                 let mut player = crate::audio::Player::new(&name);
-                let shared = Shared { out: &out, fb: &fb, pending: &pending, resizable: &resizable, sound: &sound, tx: &tx };
+                let shared =
+                    Shared { out: &out, fb: &fb, pending: &pending, resizable: &resizable, sound: &sound, clip: &clip, files: &files, tx: &tx };
                 let result = reader(stdout, shared, &mut player, &mut ready);
                 player.end();
+                files.serving.lock().unwrap().take();
                 sound.recorder.lock().unwrap().stop();
                 let _ = child.lock().unwrap().wait();
                 // stderr's last lines arrive just after stdout closes.
@@ -314,7 +425,7 @@ impl Connection {
                 let _ = tx.send_blocking(Event::Closed(reason));
             });
         }
-        Ok(Connection { target, child, out, fb, pending, closing, resizable, sound: sound_state, askpass })
+        Ok(Connection { target, child, out, fb, pending, closing, resizable, sound: sound_state, clip, files, askpass })
     }
 
     pub fn key(&self, keysym: u32, down: bool) {
@@ -331,6 +442,32 @@ impl Connection {
         if self.sound.offered.load(Ordering::Relaxed) {
             let _ = self.out.send(rfb::sound_on(on));
         }
+    }
+
+    /// The client copied `text`: the session gets it (unless it is what
+    /// the session itself copied last).
+    pub fn copy(&self, text: String) {
+        {
+            let mut t = self.clip.text.lock().unwrap();
+            if t.as_deref() == Some(text.as_str()) || text.len() > crate::clipboard::MAX_TEXT {
+                return;
+            }
+            *t = Some(text);
+        }
+        self.clip.pending.store(true, Ordering::Relaxed);
+        self.clip.announce(&self.out);
+    }
+
+    /// Shares `folder` with the session (instead of the one shared), or
+    /// stops sharing.
+    pub fn set_folder(&self, folder: Option<PathBuf>, tx: &async_channel::Sender<Event>) {
+        *self.files.folder.lock().unwrap() = folder;
+        self.files.update(&self.out, tx);
+    }
+
+    /// The server can mount shared folders.
+    pub fn can_share(&self) -> bool {
+        self.files.offered.load(Ordering::Relaxed)
     }
 
     /// Lets the session use the microphone (when it asks) or not.
@@ -419,11 +556,20 @@ struct Shared<'a> {
     pending: &'a AtomicBool,
     resizable: &'a AtomicBool,
     sound: &'a SoundState,
+    clip: &'a ClipState,
+    files: &'a FileState,
     tx: &'a async_channel::Sender<Event>,
 }
 
+/// The session copied `text`: it goes on the client's clipboard.
+fn session_copied(clip: &ClipState, tx: &async_channel::Sender<Event>, text: String) {
+    *clip.text.lock().unwrap() = Some(text.clone());
+    clip.pending.store(false, Ordering::Relaxed);
+    let _ = tx.send_blocking(Event::Clipboard(text));
+}
+
 fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate::audio::Player, ready: &mut bool) -> Result<()> {
-    let Shared { out, fb, pending, resizable, sound, tx } = shared;
+    let Shared { out, fb, pending, resizable, sound, clip, files, tx } = shared;
     let mut r = BufReader::with_capacity(256 * 1024, stdout);
     let init = rfb::handshake(&mut r, &mut |m| {
         let _ = out.send(m);
@@ -436,6 +582,10 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
     loop {
         match rfb::read_message(&mut r, fb, &mut zrle)? {
             ServerMessage::Update { resized, size_reply, cursor, sound: offered } => {
+                // No Extended Clipboard by the first update: the old way.
+                if clip.caps.load(Ordering::Relaxed) == 0 && !clip.plain.swap(true, Ordering::Relaxed) {
+                    clip.announce(out);
+                }
                 if offered && !sound.offered.swap(true, Ordering::Relaxed) {
                     let _ = out.send(rfb::sound_format(crate::audio::CHANNELS, crate::audio::RATE));
                     if sound.wanted.load(Ordering::Relaxed) {
@@ -478,7 +628,60 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
                 sound.mic_asked.store(on, Ordering::Relaxed);
                 sound.update_mic(out);
             }
-            ServerMessage::CutText(_) | ServerMessage::Other => {}
+            ServerMessage::CutText(text) => session_copied(clip, tx, crate::clipboard::from_latin1(&text)),
+            ServerMessage::Clipboard { flags, payload } => {
+                use crate::clipboard::*;
+                let text = flags & TEXT != 0;
+                match action(flags) {
+                    CAPS => {
+                        clip.caps.store(flags, Ordering::Relaxed);
+                        clip.plain.store(false, Ordering::Relaxed);
+                        let _ = out.send(caps());
+                        clip.announce(out);
+                    }
+                    NOTIFY if text => {
+                        let _ = out.send(message(REQUEST | TEXT, &[]));
+                    }
+                    REQUEST if text => {
+                        if let Some(t) = clip.text.lock().unwrap().clone() {
+                            let _ = out.send(provide(&t));
+                        }
+                    }
+                    PEEK => {
+                        let has = clip.text.lock().unwrap().is_some();
+                        let _ = out.send(message(NOTIFY | if has { TEXT } else { 0 }, &[]));
+                    }
+                    PROVIDE if text => match read_provide(&payload) {
+                        Some(t) => session_copied(clip, tx, t),
+                        None => eprintln!("the session's clipboard text could not be read"),
+                    },
+                    _ => {}
+                }
+            }
+            ServerMessage::FilesOffered => {
+                files.offered.store(true, Ordering::Relaxed);
+                files.update(out, tx);
+            }
+            ServerMessage::FileData(id, data) => {
+                let mut serving = files.serving.lock().unwrap();
+                if let Some((sid, server)) = &mut *serving
+                    && *sid == id
+                    && !server.data(&data)
+                {
+                    *serving = None;
+                    let _ = out.send(rfb::unshare(id));
+                }
+            }
+            ServerMessage::FileStatus { id, mounted, text } => {
+                let current = files.serving.lock().unwrap().as_ref().is_some_and(|(sid, _)| *sid == id);
+                if current {
+                    if !mounted {
+                        files.serving.lock().unwrap().take();
+                    }
+                    let _ = tx.send_blocking(Event::Folder(if mounted { Ok(text) } else { Err(text) }));
+                }
+            }
+            ServerMessage::Other => {}
         }
     }
 }

@@ -55,7 +55,9 @@ xdotool):
   /tmp/shot.png`): `rawvnc.py` (raw pixels only: the pointer is drawn
   in), `sndvnc.py SOCKET SECONDS` (asks for sound and measures it),
   `micvnc.py SOCKET SECONDS` (a microphone that sends a 440 Hz tone when
-  asked). `sine.py SECONDS` makes a tone to play with `pw-cat --playback
+  asked), `clipvnc.py SOCKET SECONDS [TEXT]` (Extended Clipboard:
+  prints what the server announces and gives; with TEXT, copies it to the
+  server first). `sine.py SECONDS` makes a tone to play with `pw-cat --playback
   --raw -`; `measure.py` measures a mono recording from `pw-cat --record
   --raw --channels 1 -`. pw-cat needs `pipewire-utils` in the VM.
 - The server is installed in the VM with `sudo packaging/install-server.sh`

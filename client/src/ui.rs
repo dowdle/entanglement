@@ -77,6 +77,8 @@ pub struct Ui {
     sound: Cell<bool>,
     /// Let the session use the microphone.
     microphone: Cell<bool>,
+    /// The folder shared with the session.
+    shared_folder: RefCell<Option<std::path::PathBuf>>,
     /// The server refused to resize this session for good: stop asking.
     resize_refused: Cell<bool>,
 }
@@ -120,8 +122,16 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
         resize_session: Cell::new(settings.resize_session),
         sound: Cell::new(settings.sound),
         microphone: Cell::new(settings.microphone),
+        shared_folder: RefCell::new(Some(settings.shared_folder.clone()).filter(|f| !f.is_empty()).map(Into::into)),
         resize_refused: Cell::new(false),
     });
+    // The client's clipboard goes to the session while its window is the
+    // active one (copies made in other applications meanwhile are sent
+    // when it becomes active again).
+    if let Some(display) = gdk::Display::default() {
+        let u = ui.clone();
+        display.clipboard().connect_changed(move |_| u.send_clipboard());
+    }
     let u = ui.clone();
     ui.login.button.connect_clicked(move |_| u.connect_clicked());
     for entry in [&ui.login.server, &ui.login.user] {
@@ -264,7 +274,14 @@ impl Ui {
         let (tx, rx) = async_channel::unbounded();
         let id = self.id.get() + 1;
         self.id.set(id);
-        match Connection::start(Target { server: server.clone(), user: user.clone() }, &args, self.sound.get(), self.microphone.get(), tx.clone()) {
+        match Connection::start(
+            Target { server: server.clone(), user: user.clone() },
+            &args,
+            self.sound.get(),
+            self.microphone.get(),
+            self.shared_folder.borrow().clone(),
+            tx.clone(),
+        ) {
             Ok(c) => *self.conn.borrow_mut() = Some(Rc::new(c)),
             Err(e) => {
                 l.status.set_text(&format!("{e:#}"));
@@ -285,6 +302,7 @@ impl Ui {
             resize_session: self.resize_session.get(),
             sound: self.sound.get(),
             microphone: self.microphone.get(),
+            shared_folder: self.shared_folder.borrow().as_ref().map(|f| f.display().to_string()).unwrap_or_default(),
         }
         .save();
         self.resize_refused.set(false);
@@ -315,6 +333,15 @@ impl Ui {
                 None => self.login.status.set_text(&s),
             },
             Event::Ready { name } => self.show_viewer(&name),
+            Event::Folder(r) => {
+                if let Some(v) = &*self.viewer.borrow() {
+                    let text = match r {
+                        Ok(path) => format!("Your shared folder is at {path} in the session."),
+                        Err(why) => format!("The folder is not shared: {why}"),
+                    };
+                    v.toasts.add_toast(adw::Toast::builder().title(text).timeout(6).build());
+                }
+            }
             Event::ResizeRefused(status) => {
                 // 1: this server does not resize sessions (Plasma, so far).
                 if status == 1 && !self.resize_refused.replace(true)
@@ -326,6 +353,11 @@ impl Ui {
             Event::Update => {
                 if let (Some(v), Some(c)) = (&*self.viewer.borrow(), &*self.conn.borrow()) {
                     v.refresh(c);
+                }
+            }
+            Event::Clipboard(text) => {
+                if let Some(v) = &*self.viewer.borrow() {
+                    v.window.clipboard().set_text(&text);
                 }
             }
             Event::Cursor(c) => {
@@ -408,6 +440,24 @@ impl Ui {
         }
     }
 
+    /// Shares `folder` with the session (and from now on), or stops.
+    fn share_folder(&self, folder: Option<std::path::PathBuf>) {
+        let mut s = Settings::load();
+        s.shared_folder = folder.as_ref().map(|f| f.display().to_string()).unwrap_or_default();
+        s.save();
+        *self.shared_folder.borrow_mut() = folder.clone();
+        let (Some(c), Some(tx)) = (self.conn.borrow().clone(), self.tx.borrow().clone()) else { return };
+        let sharing = folder.is_some();
+        c.set_folder(folder, &tx);
+        if let Some(v) = &*self.viewer.borrow() {
+            if !sharing {
+                v.toasts.add_toast(adw::Toast::new("The folder is no longer shared."));
+            } else if !c.can_share() {
+                v.toasts.add_toast(adw::Toast::new("This server cannot take shared folders (it needs sshfs)."));
+            }
+        }
+    }
+
     fn disconnect(self: &Rc<Self>) {
         if let Some(c) = self.conn.borrow_mut().take() {
             c.close();
@@ -416,6 +466,23 @@ impl Ui {
         self.login.busy(false);
         self.login.status.set_text("Disconnected. Your session goes on on the server: connect again to return to it.");
         self.login.window.present();
+    }
+
+    /// Sends the client's clipboard text to the session if the viewer is
+    /// the active window.
+    fn send_clipboard(&self) {
+        let Some(window) = self.viewer.borrow().as_ref().map(|v| v.window.clone()) else { return };
+        let Some(conn) = self.conn.borrow().clone() else { return };
+        let cb = window.clipboard();
+        // Set from the session's text.
+        if !window.is_active() || cb.is_local() {
+            return;
+        }
+        cb.read_text_async(gio::Cancellable::NONE, move |r| {
+            if let Ok(Some(text)) = r {
+                conn.copy(text.to_string());
+            }
+        });
     }
 
     fn close_viewer(&self, destroy: bool) {
@@ -457,6 +524,10 @@ impl Ui {
         if key_sym != 0 {
             menu.append(Some(&format!("Send {key_name}")), Some("win.send-menu-key"));
         }
+        let folders = gio::Menu::new();
+        folders.append(Some("Share a Folder…"), Some("win.share-folder"));
+        folders.append(Some("Stop Sharing the Folder"), Some("win.unshare-folder"));
+        menu.append_section(None, &folders);
         let end = gio::Menu::new();
         end.append(Some("Disconnect"), Some("win.disconnect"));
         end.append(Some("Log Out of the Session…"), Some("win.logout"));
@@ -521,6 +592,12 @@ impl Ui {
             });
         }
 
+        let u = self.clone();
+        window.connect_is_active_notify(move |w| {
+            if w.is_active() {
+                u.send_clipboard();
+            }
+        });
         let v = Viewer { window: window.clone(), picture: picture.clone(), popover, toasts, size, texture: RefCell::new(None) };
         v.refresh(&conn);
         *self.viewer.borrow_mut() = Some(v);
@@ -593,6 +670,30 @@ impl Ui {
             s.save();
         });
         window.add_action(&a);
+
+        let unshare = gio::SimpleAction::new("unshare-folder", None);
+        unshare.set_enabled(self.shared_folder.borrow().is_some());
+        let a = gio::SimpleAction::new("share-folder", None);
+        let (ui, w, un) = (self.clone(), window.clone(), unshare.clone());
+        a.connect_activate(move |_, _| {
+            let dialog = gtk::FileDialog::builder().title("Share a Folder with the Session").modal(true).build();
+            if let Some(f) = &*ui.shared_folder.borrow() {
+                dialog.set_initial_folder(Some(&gio::File::for_path(f)));
+            }
+            let (ui, un) = (ui.clone(), un.clone());
+            dialog.select_folder(Some(&w), gio::Cancellable::NONE, move |r| {
+                let Some(path) = r.ok().and_then(|f| f.path()) else { return };
+                ui.share_folder(Some(path));
+                un.set_enabled(true);
+            });
+        });
+        window.add_action(&a);
+        let ui = self.clone();
+        unshare.connect_activate(move |a, _| {
+            ui.share_folder(None);
+            a.set_enabled(false);
+        });
+        window.add_action(&unshare);
 
         let a = gio::SimpleAction::new("disconnect", None);
         let ui = self.clone();

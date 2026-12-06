@@ -98,7 +98,7 @@ sessions do not ask for administrator passwords. Over SSH this means
 administrators use sudo for these.
 
 The server needs GNOME or KDE Plasma (6) and nothing running on its own
-screen is required. A user can have only one desktop session:
+screen is required. For shared folders it needs sshfs. A user can have only one desktop session:
 GNOME and Plasma do not allow two for the same user.
 
 ## Connecting
@@ -123,6 +123,10 @@ whose own menu is on F8), pick another menu key in the login window or
 with `--menu-key F9` (F8–F12, Pause or None). `ENTANGLEMENT_TRACE=1` makes
 the client log pointer positions and size requests.
 
+Copy and paste works both ways for text. What is copied on the client
+computer goes to the session only while the Entanglement window is the
+active one (or when it becomes active).
+
 Sound travels in the same SSH connection. Each session has its own
 "Entanglement" speakers and microphone (made its defaults): what the
 session plays comes out of the client computer (**Play Sound**, on unless
@@ -130,6 +134,17 @@ turned off), and while an application in the session records, the client's
 microphone is recorded and sent, but only after **Use Microphone** has
 been turned on in the menu. The client plays and records with `pw-cat`
 (`pipewire-utils` on Fedora, `pipewire-bin` on Debian/Ubuntu).
+
+**Share a Folder…** in the menu shares one folder of the client computer
+with the session, now and in later connections, until **Stop Sharing the
+Folder**. It appears in the session as `~/Entanglement/NAME` while the
+client is connected. The client serves it with OpenSSH's `sftp-server`
+inside a bubblewrap sandbox that holds only that folder (and the system's
+programs, read-only), so the server cannot reach any other file of the
+client computer. The client needs `bwrap` (`bubblewrap`) and
+`sftp-server` (`openssh-server` on Fedora, `openssh-sftp-server` on
+Debian/Ubuntu); the server needs `sshfs` (`fuse-sshfs` on Fedora, `sshfs`
+on Debian/Ubuntu).
 
 Without the client, any VNC viewer works through socat:
 

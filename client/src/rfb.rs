@@ -19,6 +19,9 @@ const ENC_QEMU_AUDIO: i32 = -259;
 /// Entanglement's own: the client has a microphone.
 const ENC_ENT_MICROPHONE: i32 = -0x456e_7401;
 const MSG_ENT: u8 = 230;
+/// "Ent" 2: this client shares folders.
+const ENC_ENT_FILES: i32 = -0x456e_7402;
+const ENC_EXT_CLIPBOARD: i32 = 0xc0a1_e5ce_u32 as i32;
 const TILE: usize = 64;
 
 /// The remote screen: 4 bytes per pixel, blue, green, red, alpha (255).
@@ -147,7 +150,7 @@ pub fn setup(width: usize, height: usize) -> Vec<u8> {
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&[16, 8, 0, 0, 0, 0]);
-    let encodings = [ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_MICROPHONE];
+    let encodings = [ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES];
     m.extend_from_slice(&[2, 0]);
     m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
     for e in encodings {
@@ -225,6 +228,28 @@ pub fn mic_data(data: &[u8]) -> Vec<u8> {
     m
 }
 
+/// Entanglement: [op, id, 0, length, data].
+fn ent_message(op: u8, id: u8, data: &[u8]) -> Vec<u8> {
+    let mut m = vec![MSG_ENT, op, id, 0];
+    m.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    m.extend_from_slice(data);
+    m
+}
+
+/// Shares a folder under `name` (`id` tells this share's messages apart).
+pub fn share(id: u8, name: &str) -> Vec<u8> {
+    ent_message(1, id, name.as_bytes())
+}
+
+/// SFTP data of a shared folder.
+pub fn share_data(id: u8, data: &[u8]) -> Vec<u8> {
+    ent_message(2, id, data)
+}
+
+pub fn unshare(id: u8) -> Vec<u8> {
+    ent_message(3, id, &[])
+}
+
 /// QEMU audio: turns the sound on or off.
 pub fn sound_on(on: bool) -> Vec<u8> {
     vec![255, 1, 0, if on { 0 } else { 1 }]
@@ -243,9 +268,17 @@ pub enum ServerMessage {
     /// Sound from the session (48 kHz 16-bit stereo, as asked).
     Sound(Sound),
     Bell,
-    /// The server's clipboard (used from stage 6).
-    #[allow(dead_code)]
+    /// The server can mount shared folders.
+    FilesOffered,
+    /// SFTP data for shared folder `id`.
+    FileData(u8, Vec<u8>),
+    /// Shared folder `id` is mounted (at `text`) or has ended (`text`:
+    /// why).
+    FileStatus { id: u8, mounted: bool, text: String },
+    /// The server's clipboard, the old way (Latin-1).
     CutText(Vec<u8>),
+    /// An Extended Clipboard message: its flags and what follows them.
+    Clipboard { flags: u32, payload: Vec<u8> },
     Other,
 }
 
@@ -330,11 +363,20 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
         2 => Ok(ServerMessage::Bell),
         3 => {
             read_vec(r, 3)?;
-            let len = read_u32(r)? as usize;
-            if len > 16 << 20 {
+            let len = read_u32(r)? as i32;
+            let size = len.unsigned_abs() as usize;
+            if size > crate::clipboard::MAX_TEXT + 1024 {
                 bail!("the server sent too much clipboard text");
             }
-            Ok(ServerMessage::CutText(read_vec(r, len)?))
+            let data = read_vec(r, size)?;
+            if len >= 0 {
+                Ok(ServerMessage::CutText(data))
+            } else if size >= 4 {
+                let flags = u32::from_be_bytes(data[..4].try_into().unwrap());
+                Ok(ServerMessage::Clipboard { flags, payload: data[4..].to_vec() })
+            } else {
+                Ok(ServerMessage::Other)
+            }
         }
         MSG_ENT => {
             let mut b = [0u8; 3];
@@ -342,6 +384,19 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
             match b[0] {
                 0 => Ok(ServerMessage::Microphone(true)),
                 1 => Ok(ServerMessage::Microphone(false)),
+                2 => Ok(ServerMessage::FilesOffered),
+                op @ (3 | 4) => {
+                    let len = read_u32(r)? as usize;
+                    if len > 1 << 20 {
+                        bail!("the server sent an Entanglement message too large");
+                    }
+                    let data = read_vec(r, len)?;
+                    if op == 3 {
+                        Ok(ServerMessage::FileData(b[1], data))
+                    } else {
+                        Ok(ServerMessage::FileStatus { id: b[1], mounted: b[2] == 1, text: String::from_utf8_lossy(&data).into_owned() })
+                    }
+                }
                 op => bail!("the server sent an unknown Entanglement message ({op})"),
             }
         }

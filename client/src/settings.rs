@@ -19,6 +19,8 @@ pub struct Settings {
     pub sound: bool,
     /// Let the session use the microphone (off unless chosen).
     pub microphone: bool,
+    /// The folder shared with the session ("": none).
+    pub shared_folder: String,
 }
 
 impl Default for Settings {
@@ -32,6 +34,7 @@ impl Default for Settings {
             resize_session: true,
             sound: true,
             microphone: false,
+            shared_folder: String::new(),
         }
     }
 }
@@ -61,6 +64,7 @@ impl Settings {
                 "resize_session" => s.resize_session = v != "false",
                 "sound" => s.sound = v != "false",
                 "microphone" => s.microphone = v == "true",
+                "shared_folder" => s.shared_folder = v,
                 _ => {}
             }
         }
@@ -75,8 +79,16 @@ impl Settings {
         let _ = std::fs::write(
             f,
             format!(
-                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\nsound = {}\nmicrophone = {}\n",
-                self.server, self.user, self.desktop, self.full_screen, self.menu_key, self.resize_session, self.sound, self.microphone
+                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\nsound = {}\nmicrophone = {}\nshared_folder = {}\n",
+                self.server,
+                self.user,
+                self.desktop,
+                self.full_screen,
+                self.menu_key,
+                self.resize_session,
+                self.sound,
+                self.microphone,
+                self.shared_folder.replace('\n', "")
             ),
         );
     }

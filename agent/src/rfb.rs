@@ -24,6 +24,16 @@
 //! empty rectangle), then "start" and "stop" (message 230) as applications
 //! in the session begin and end recording, and sends 48 kHz 16-bit mono
 //! sound (message 230 too) in between.
+//!
+//! Shared folders (Entanglement's extension, see `files`): a viewer that
+//! lists `ENC_ENT_FILES` is told the server can mount them (message 230,
+//! "files"); it then shares a folder by name, and the SFTP conversation
+//! with the mount goes both ways in message 230, with a status message
+//! when the folder is mounted or the mount ends.
+//!
+//! The clipboard: Extended Clipboard for viewers that list it (the server
+//! sends its capabilities, says when the session copied text, and gives it
+//! when asked; the viewer does the same), the old cut text otherwise.
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -33,6 +43,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::audio::{self, Sound};
+use crate::clipboard::{self, Clipboard};
+use crate::files::{self, Shares, ToViewer};
 use crate::frame::{CursorShape, Frame, Frames};
 use crate::input::{Input, VncInput};
 use crate::pixel::PixelFormat;
@@ -45,6 +57,7 @@ const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 const ENC_CURSOR: i32 = -239;
 const ENC_CURSOR_ALPHA: i32 = -314;
 const ENC_QEMU_AUDIO: i32 = -259;
+const ENC_EXT_CLIPBOARD: i32 = 0xc0a1_e5ce_u32 as i32;
 /// "Ent" 1: the viewer has a microphone.
 const ENC_ENT_MICROPHONE: i32 = -0x456e_7401;
 /// Entanglement's messages, both ways.
@@ -52,6 +65,18 @@ const MSG_ENT: u8 = 230;
 const ENT_MIC_START: u8 = 0;
 const ENT_MIC_STOP: u8 = 1;
 const ENT_MIC_DATA: u8 = 0;
+/// "Ent" 2: the viewer can share folders.
+const ENC_ENT_FILES: i32 = -0x456e_7402;
+/// To the viewer: folders can be shared; SFTP data [id, 0, len, data];
+/// status [id, mounted (1) or ended (0), len, path or reason].
+const ENT_FILES_OFFER: u8 = 2;
+const ENT_FILE_DATA: u8 = 3;
+const ENT_FILE_STATUS: u8 = 4;
+/// From the viewer: share [id, 0, len, name]; SFTP data [id, 0, len,
+/// data]; stop sharing [id, 0, len 0].
+const ENT_SHARE: u8 = 1;
+const ENT_SHARE_DATA: u8 = 2;
+const ENT_UNSHARE: u8 = 3;
 
 /// QEMU audio: the only format offered (16-bit signed, stereo, 48 kHz).
 const QEMU_AUDIO_S16: u8 = 3;
@@ -76,6 +101,7 @@ pub struct Server {
     pub resize: Option<Arc<dyn Resize>>,
     /// What the session's speakers play.
     pub sound: Arc<Sound>,
+    pub clipboard: Arc<Clipboard>,
 }
 
 /// Changes the desktop's screen size (VNC SetDesktopSize). It only asks:
@@ -156,6 +182,10 @@ struct Shared {
     sound_format_ok: bool,
     /// The viewer has been told the server takes its microphone.
     mic_offered: bool,
+    /// The viewer has said which encodings it takes.
+    encodings_known: bool,
+    /// The viewer's Extended Clipboard capabilities (0: none yet).
+    clip_caps: u32,
 }
 
 impl Shared {
@@ -207,30 +237,59 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> 
         sound_on: false,
         sound_format_ok: false,
         mic_offered: false,
+        encodings_known: false,
+        clip_caps: 0,
     }));
+    static VIEWER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let viewer = VIEWER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let writer = Arc::new(Mutex::new(conn.try_clone()?));
 
-    let sounds = {
+    let extras = {
         let shared = shared.clone();
         let writer = writer.clone();
         let sound = server.sound.clone();
+        let clipboard = server.clipboard.clone();
         let pieces = sound.listen();
-        std::thread::Builder::new().name("viewer-sound".into()).spawn(move || send_sound(&pieces, &sound, &shared, &writer))?
+        std::thread::Builder::new()
+            .name("viewer-extras".into())
+            .spawn(move || send_extras(&pieces, &sound, &clipboard, viewer, &shared, &writer))?
+    };
+
+    let shares = {
+        let writer = writer.clone();
+        Shares::new(move |m| {
+            let (op, id, flag, data) = match m {
+                ToViewer::Data(id, d) => (ENT_FILE_DATA, id, 0, d),
+                ToViewer::Status(id, ok, text) => (ENT_FILE_STATUS, id, ok as u8, text.into_bytes()),
+            };
+            let mut msg = Vec::with_capacity(8 + data.len());
+            msg.extend_from_slice(&[MSG_ENT, op, id, flag]);
+            msg.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            msg.extend_from_slice(&data);
+            let _ = writer.lock().unwrap().write_all(&msg);
+        })
     };
 
     let reader = {
         let conn = conn.try_clone()?;
         let shared = shared.clone();
-        let frames = server.frames.clone();
-        let input = server.input.clone();
-        let resize = server.resize.clone();
-        let sound = server.sound.clone();
+        let ctx = ViewerContext {
+            shares,
+            frames: server.frames.clone(),
+            input: server.input.clone(),
+            resize: server.resize.clone(),
+            sound: server.sound.clone(),
+            clipboard: server.clipboard.clone(),
+            writer: writer.clone(),
+            viewer,
+        };
         std::thread::Builder::new().name("viewer-in".into()).spawn(move || {
             let mut vnc = VncInput::default();
-            let r = read_messages(conn, &shared, &frames, &*input, resize.as_deref(), &sound, &mut vnc);
-            vnc.release_all(&*input);
+            let r = read_messages(conn, &shared, &ctx, &mut vnc);
+            vnc.release_all(&*ctx.input);
+            ctx.shares.stop_all();
             shared.lock().unwrap().gone = true;
-            frames.nudge();
+            ctx.frames.nudge();
             r
         })?
     };
@@ -238,7 +297,7 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> 
     let result = send_updates(&writer, &shared, server, frame.width, frame.height);
     let _ = conn.shutdown(std::net::Shutdown::Both);
     let read_result = reader.join().unwrap_or(Ok(()));
-    let _ = sounds.join();
+    let _ = extras.join();
     result.and(read_result)
 }
 
@@ -277,15 +336,20 @@ fn handshake(conn: &mut UnixStream, frame: &Frame, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_messages(
-    mut conn: UnixStream,
-    shared: &Mutex<Shared>,
-    frames: &Frames,
-    input: &dyn Input,
-    resize: Option<&dyn Resize>,
-    sound: &Sound,
-    vnc: &mut VncInput,
-) -> Result<()> {
+/// What the input thread works with.
+struct ViewerContext {
+    frames: Arc<Frames>,
+    input: Arc<dyn Input>,
+    resize: Option<Arc<dyn Resize>>,
+    sound: Arc<Sound>,
+    clipboard: Arc<Clipboard>,
+    writer: Arc<Mutex<UnixStream>>,
+    viewer: u64,
+    shares: Arc<Shares>,
+}
+
+fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, vnc: &mut VncInput) -> Result<()> {
+    let (frames, input, resize, sound) = (&*ctx.frames, &*ctx.input, ctx.resize.as_deref(), &*ctx.sound);
     let mut kind = [0u8];
     loop {
         if conn.read(&mut kind)? == 0 {
@@ -306,8 +370,9 @@ fn read_messages(
                 let n = u16::from_be_bytes([b[1], b[2]]) as usize;
                 let mut e = vec![0u8; n * 4];
                 conn.read_exact(&mut e)?;
-                shared.lock().unwrap().encodings =
-                    e.as_chunks::<4>().0.iter().map(|c| i32::from_be_bytes(*c)).collect();
+                let mut s = shared.lock().unwrap();
+                s.encodings = e.as_chunks::<4>().0.iter().map(|c| i32::from_be_bytes(*c)).collect();
+                s.encodings_known = true;
             }
             3 => {
                 // FramebufferUpdateRequest (the area is ignored: the whole
@@ -335,11 +400,24 @@ fn read_messages(
                 vnc.pointer(input, b[0], x, y);
             }
             6 => {
-                // ClientCutText: the clipboard comes later; skip the text.
+                // ClientCutText: Latin-1 text, or (length negated) an
+                // Extended Clipboard message.
                 let mut b = [0u8; 7];
                 conn.read_exact(&mut b)?;
-                let len = i32::from_be_bytes(b[3..7].try_into().unwrap()).unsigned_abs() as u64;
-                std::io::copy(&mut (&mut conn).take(len), &mut std::io::sink())?;
+                let len = i32::from_be_bytes(b[3..7].try_into().unwrap());
+                let size = len.unsigned_abs() as usize;
+                if size > clipboard::MAX_TEXT + 1024 {
+                    std::io::copy(&mut (&mut conn).take(size as u64), &mut std::io::sink())?;
+                    eprintln!("clipboard: the viewer sent too much ({size} bytes)");
+                    continue;
+                }
+                let mut data = vec![0u8; size];
+                conn.read_exact(&mut data)?;
+                if len >= 0 {
+                    ctx.clipboard.viewer_copied(ctx.viewer, clipboard::from_latin1(&data));
+                } else if size >= 4 {
+                    extended_clipboard(&data, shared, ctx)?;
+                }
             }
             255 => {
                 // QEMU: only its audio messages (1).
@@ -365,19 +443,23 @@ fn read_messages(
                 }
             }
             MSG_ENT => {
-                // Entanglement: sound from the viewer's microphone.
+                // Entanglement: [op, id, 0, length, data].
                 let mut b = [0u8; 7];
                 conn.read_exact(&mut b)?;
-                if b[0] != ENT_MIC_DATA {
-                    bail!("unknown Entanglement message {} from the viewer", b[0]);
-                }
+                let (op, id) = (b[0], b[1]);
                 let len = u32::from_be_bytes(b[3..7].try_into().unwrap()) as usize;
                 if len > 1 << 20 {
-                    bail!("the viewer sent too much microphone sound at once");
+                    bail!("the viewer sent an Entanglement message too large");
                 }
                 let mut data = vec![0u8; len];
                 conn.read_exact(&mut data)?;
-                sound.speak(&data);
+                match op {
+                    ENT_MIC_DATA => sound.speak(&data),
+                    ENT_SHARE => ctx.shares.start(id, &String::from_utf8_lossy(&data)),
+                    ENT_SHARE_DATA => ctx.shares.data(id, &data),
+                    ENT_UNSHARE => ctx.shares.stop(id),
+                    op => bail!("unknown Entanglement message {op} from the viewer"),
+                }
             }
             251 => {
                 // SetDesktopSize: one screen of the size the viewer wants.
@@ -414,24 +496,97 @@ fn read_messages(
     }
 }
 
-/// Sends what the speakers play while the viewer wants it, and asks for
-/// the viewer's microphone while an application records.
-fn send_sound(pieces: &std::sync::mpsc::Receiver<Arc<[u8]>>, sound: &Sound, shared: &Mutex<Shared>, writer: &Mutex<UnixStream>) -> Result<()> {
+/// An Extended Clipboard message from the viewer (flags, then the rest).
+fn extended_clipboard(data: &[u8], shared: &Mutex<Shared>, ctx: &ViewerContext) -> Result<()> {
+    use clipboard::*;
+    let flags = u32::from_be_bytes(data[..4].try_into().unwrap());
+    let text = flags & EXT_TEXT != 0;
+    // Capabilities list every action the viewer takes; other messages
+    // carry one action.
+    let action = if flags & EXT_CAPS != 0 { EXT_CAPS } else { flags & EXT_ACTIONS };
+    let reply = match action {
+        EXT_CAPS => {
+            shared.lock().unwrap().clip_caps = flags;
+            None
+        }
+        // The viewer pastes: give the session's text.
+        EXT_REQUEST if text => ctx.clipboard.current().1.map(|t| server_message(EXT_PROVIDE | EXT_TEXT, &provide_payload(&t))),
+        EXT_PEEK => Some(server_message(EXT_NOTIFY | if ctx.clipboard.current().1.is_some() { EXT_TEXT } else { 0 }, &[])),
+        // The viewer copied text: take it straight away.
+        EXT_NOTIFY if text => Some(server_message(EXT_REQUEST | EXT_TEXT, &[])),
+        EXT_PROVIDE if text => {
+            match read_provide(&data[4..]) {
+                Some(t) => ctx.clipboard.viewer_copied(ctx.viewer, t),
+                None => eprintln!("clipboard: the viewer's text could not be read"),
+            }
+            None
+        }
+        _ => None,
+    };
+    if let Some(m) = reply {
+        ctx.writer.lock().unwrap().write_all(&m)?;
+    }
+    Ok(())
+}
+
+/// Sends what the speakers play while the viewer wants it, asks for the
+/// viewer's microphone while an application records, and tells the viewer
+/// about the clipboard.
+fn send_extras(
+    pieces: &std::sync::mpsc::Receiver<Arc<[u8]>>,
+    sound: &Sound,
+    clip: &Clipboard,
+    viewer: u64,
+    shared: &Mutex<Shared>,
+    writer: &Mutex<UnixStream>,
+) -> Result<()> {
     use std::sync::mpsc::RecvTimeoutError;
     let mut playing = false;
     let mut mic_asked = false;
     let mut silent_since = Instant::now();
+    let mut caps_sent = false;
+    let mut files_offered = false;
+    let mut clip_serial = 0;
     let mut msg = Vec::new();
     loop {
         let piece = pieces.recv_timeout(Duration::from_millis(200));
-        let (on, mic) = {
+        let (on, mic, known, ext, viewer_caps) = {
             let s = shared.lock().unwrap();
             if s.gone {
                 return Ok(());
             }
-            (s.sound_on && s.sound_format_ok, s.mic_offered)
+            (s.sound_on && s.sound_format_ok, s.mic_offered, s.encodings_known, s.encodings.contains(&ENC_EXT_CLIPBOARD), s.clip_caps)
         };
         msg.clear();
+        if known && !files_offered {
+            files_offered = true;
+            if shared.lock().unwrap().encodings.contains(&ENC_ENT_FILES) && files::available() {
+                msg.extend_from_slice(&[MSG_ENT, ENT_FILES_OFFER, 0, 0]);
+            }
+        }
+        if known && ext && !caps_sent {
+            msg.extend_from_slice(&clipboard::caps());
+            caps_sent = true;
+        }
+        // The clipboard changed (not by this viewer): once the viewer has
+        // said what it takes.
+        let (serial, text, origin) = clip.current();
+        if serial != clip_serial && known && (!ext || viewer_caps != 0) {
+            clip_serial = serial;
+            if let Some(t) = text.filter(|_| origin != Some(viewer)) {
+                use clipboard::*;
+                if !ext {
+                    let latin = to_latin1(&t);
+                    msg.extend_from_slice(&[3, 0, 0, 0]);
+                    msg.extend_from_slice(&(latin.len() as u32).to_be_bytes());
+                    msg.extend_from_slice(&latin);
+                } else if viewer_caps & EXT_NOTIFY != 0 {
+                    msg.extend_from_slice(&server_message(EXT_NOTIFY | EXT_TEXT, &[]));
+                } else if viewer_caps & EXT_PROVIDE != 0 {
+                    msg.extend_from_slice(&server_message(EXT_PROVIDE | EXT_TEXT, &provide_payload(&t)));
+                }
+            }
+        }
         if piece.is_ok() {
             silent_since = Instant::now();
         }
@@ -738,6 +893,7 @@ mod tests {
             viewers: Viewers { file: None, count: Mutex::new(0) },
             resize: None,
             sound: Default::default(),
+            clipboard: Default::default(),
         });
         let (mut viewer, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
@@ -821,6 +977,7 @@ mod tests {
             viewers: Viewers { file: None, count: Mutex::new(0) },
             resize: Some(Arc::new(Desk(frames.clone()))),
             sound: Default::default(),
+            clipboard: Default::default(),
         });
         let (mut v, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
@@ -883,6 +1040,7 @@ mod tests {
             viewers: Viewers { file: None, count: Mutex::new(0) },
             resize: None,
             sound: Default::default(),
+            clipboard: Default::default(),
         });
         let (mut v, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));
@@ -930,6 +1088,7 @@ mod tests {
             viewers: Viewers { file: None, count: Mutex::new(0) },
             resize: None,
             sound: sound.clone(),
+            clipboard: Default::default(),
         });
         let (mut v, agent) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || handle(agent, &server));

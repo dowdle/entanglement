@@ -5,6 +5,8 @@
 
 mod audio;
 mod capture;
+mod clipboard;
+mod files;
 mod frame;
 mod gnome;
 mod input;
@@ -97,9 +99,10 @@ fn run() -> Result<()> {
     let current = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let is = |name: &str| current.split(':').any(|d| d.eq_ignore_ascii_case(name));
     let frames = Arc::new(frame::Frames::default());
+    let clip = Arc::new(clipboard::Clipboard::default());
     let socket = o.socket.clone();
     let (input, resize): (Arc<dyn input::Input>, Option<Arc<dyn rfb::Resize>>) = if is("KDE") {
-        let session = kde::Session::start(o.width, o.height)?;
+        let session = kde::Session::start(o.width, o.height, clip.clone())?;
         eprintln!("KWin screen stream {}", session.node);
         // KWin's output already has its size (entanglement-session gives
         // it to KWin): take what it sends.
@@ -110,6 +113,9 @@ fn run() -> Result<()> {
         eprintln!("GNOME remote desktop session started, screen stream {}", session.node);
         // GNOME makes its virtual monitor the size asked for.
         let resizer = capture::spawn(session.node, o.width, o.height, true, frames.clone());
+        if let Err(e) = session.clipboard(clip.clone()) {
+            eprintln!("no copy and paste: {e}");
+        }
         session.on_closed(move || {
             eprintln!("the desktop ended the session");
             let _ = std::fs::remove_file(&socket);
@@ -143,6 +149,7 @@ fn run() -> Result<()> {
         viewers: rfb::Viewers::new(o.socket.with_file_name("viewers")),
         resize,
         sound,
+        clipboard: clip,
     });
     rfb::serve(listener, server)
 }
