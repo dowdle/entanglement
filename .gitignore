@@ -6,3 +6,7 @@ target/
 !/vm/README.md
 !/vm/sync.sh
 !/vm/view-test.sh
+!/vm/debian/
+/vm/debian/*
+!/vm/debian/ssh.sh
+!/vm/debian/sync.sh

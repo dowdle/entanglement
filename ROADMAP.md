@@ -323,7 +323,32 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     DEBFULLNAME/DEBEMAIL are set. Sessions not yet tried on Debian.
   - The web page uses noVNC's own H.264 decoder where it has one (1.6 and
     newer, as in Debian 13) and its own with older ones.
-  - Later: a Debian/Ubuntu test VM; a project URL for the packages.
+  - Debian test VM (`entanglement-deb`, Debian 13, GNOME 48, Plasma 6.3)
+    found and fixed:
+    - KWin 6.3 gives its screen casting, fake input and clipboard
+      protocols only to programs whose desktop file lists them
+      (`X-KDE-Wayland-Interfaces`): the server now installs a hidden
+      `io.github.entanglement.Agent.desktop` (harmless where KWin does not
+      check).
+    - Debian 13's render nodes are 0660 (group render, plus the console
+      user): KWin in a remote session got no OpenGL. The .deb adds a udev
+      rule making them 0666, as newer systemd does.
+    - KWin 6.3 with no 3D GPU (Mesa's software path needs dumb buffers on
+      card0, which remote users cannot open) crashes in
+      EglSwapchainSlot::texture() when the screen is cast: a KWin bug,
+      not ours; documented (use GNOME or Plasma 6.8+ there). The VM has
+      virgl.
+    - KWin 6.3 has only `zwlr_data_control_v1`: the agent now uses it when
+      `ext_data_control_v1` is missing (one code file included for both).
+    - Web access: `ssh` in the DynamicUser service needs nss-systemd,
+      which Debian packages separately: entanglement-web depends on
+      libnss-systemd.
+    - build-deb.sh sets umask 022 (lintian: 0775 directories otherwise).
+    - Then all worked on Debian: GNOME and Plasma through TigerVNC, the
+      client (H.264 with avdec_h264), web access with noVNC 1.6's own
+      H.264 decoder and Opus sound, the clipboard both ways on Plasma 6.3
+      (and still on Fedora's 6.8).
+  - Later: a project URL for the packages; Ubuntu.
 
 ## Known limits
 

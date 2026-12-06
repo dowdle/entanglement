@@ -101,8 +101,19 @@ three packages each into `target/packages`:
 
 The RPM build is offline once the crates are vendored (the script does
 that) and runs the tests. Removing `entanglement-server` logs everyone out.
-The .deb packages are tested for installing and removing on Debian 13, but
-sessions have only been tried on Fedora so far.
+Both are tested in VMs (Fedora 45; Debian 13 with GNOME 48 and Plasma 6.3):
+sessions on both desktops, the client, and web access.
+
+On Debian and Ubuntu, `entanglement-server` adds a udev rule that lets
+every user use the GPU's render nodes, as newer systemd does by default:
+Debian 13 gives them only to the user at the computer's own screen, and
+remote sessions need them (KWin streams the screen only with OpenGL; VA-API
+encodes video). To undo it: `ln -s /dev/null
+/etc/udev/rules.d/70-entanglement-render.rules`.
+
+KDE Plasma before 6.8 (6.3, in Debian 13) needs a GPU with 3D acceleration
+on the server: without one, KWin crashes when the screen is cast. Use GNOME
+there, or a newer Plasma.
 
 ## Administration
 

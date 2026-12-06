@@ -14,6 +14,7 @@ pipewire = { version = "0.10", features = ["v0_3_49"] }
 wayland-client = "0.31"
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 xkbcommon = { version = "0.9", default-features = false }
 libc = "0.2"
 zbus = "5"

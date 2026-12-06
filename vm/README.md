@@ -77,3 +77,28 @@ xdotool):
 - `/tmp` in the VM is cleared on each boot: copy the test tools (cdp.py and
   others) in again.
 
+
+# Debian test VM
+
+`entanglement-deb`: Debian 13 (trixie) with GNOME 48 and KDE Plasma 6.3,
+also in the libvirt user session, for the .deb packages and older desktops.
+
+- Log in: `vm/debian/ssh.sh` (user `dev`, passwordless sudo, the same key
+  as the Fedora VM; SSH on 127.0.0.1:2223). `vm/debian/sync.sh` copies the
+  source tree to `~/entanglement` there. Run one VM at a time (8 GB each).
+- Start/stop: `virsh -c qemu:///session start|shutdown entanglement-deb`.
+- Made from Debian's official `debian-13-generic-amd64.qcow2` (build
+  20261130, SHA512 checked; Debian publishes no signature for cloud images)
+  with a cloud-init seed (`vm/debian/seed/`): 4 CPUs, 8 GB, 40 GB disk.
+- 3D graphics (virgl through the host's render node): KWin 6.3 needs a
+  working GPU to cast the screen (without one it crashes). The domain must
+  not pin `device='virtio-vga'`, or libvirt does not pick `virtio-vga-gl`.
+- Test users as in the Fedora VM: alice (uid 1001, also the password
+  `entangle-test-1` over SSH) and bob (1002); `~/view.sh` is
+  `vm/view-test.sh`. Note: KWin's socket is `wayland-0` here, `wayland-1`
+  on Fedora.
+- Snapshot **clean-desktops**: updated, desktops and test users, no
+  Entanglement.
+- Building: Rust from rustup (`. ~/.cargo/env`), then
+  `packaging/build-deb.sh`; installed with `sudo apt install
+  ./target/packages/*.deb`. After building there, copy `Cargo.lock` back.

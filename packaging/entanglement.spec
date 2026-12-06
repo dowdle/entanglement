@@ -138,6 +138,7 @@ fi
 %dir %{_sysconfdir}/entanglement
 %config(noreplace) %{_sysconfdir}/entanglement/entanglement.conf
 %{_datadir}/polkit-1/rules.d/49-entanglement.rules
+%{_datadir}/applications/io.github.entanglement.Agent.desktop
 %{_mandir}/man1/entanglement-connect.1*
 %{_mandir}/man5/entanglement.conf.5*
 %{_mandir}/man8/entanglement-admin.8*

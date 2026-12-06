@@ -15,6 +15,8 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
+# Files in packages: 0644 and 0755, whatever the builder's umask.
+umask 022
 cd "$(dirname "$(readlink -f "$0")")/.."
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 REV=${DEB_REVISION:-1}
@@ -45,6 +47,7 @@ take() {
 take entanglement-server usr/bin/entanglement-agent usr/bin/entanglement-connect usr/bin/entanglement-admin \
     usr/libexec/entanglement-session usr/lib/systemd/system/entanglement-session@.service \
     etc/pam.d/entanglement etc/entanglement usr/share/polkit-1 \
+    usr/share/applications/io.github.entanglement.Agent.desktop usr/lib/udev \
     usr/share/man/man1/entanglement-connect.1.gz usr/share/man/man5 usr/share/man/man8
 take entanglement-web usr/libexec/entanglement-web usr/lib/systemd/system/entanglement-web.service usr/share/entanglement
 take entanglement-client usr/bin/entanglement usr/share/applications usr/share/man/man1/entanglement.1.gz
@@ -100,7 +103,7 @@ control entanglement-server \
     "Entanglement server: desktop sessions for users who connect over SSH" \
     "Entanglement gives each user their own GNOME or KDE Plasma desktop session on a server, reached over SSH with its own client, any VNC viewer, or a web browser. entanglement-connect (run over SSH) starts the session and carries its screen, sound, clipboard and shared folders; entanglement-admin lists and ends sessions."
 control entanglement-web \
-    "entanglement-server (= $V-$REV), novnc, openssh-client, openssh-server" "" \
+    "entanglement-server (= $V-$REV), novnc, openssh-client, openssh-server, libnss-systemd" "" \
     "Entanglement web access: desktop sessions in a web browser" \
     "A web server (HTTPS, port 8443) through which users log in with their password and use their Entanglement session in a browser, with sound and the microphone. Off until enabled: systemctl enable --now entanglement-web"
 control entanglement-client \
@@ -119,6 +122,11 @@ set -e
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 fi
+# The render nodes' new permissions (70-entanglement-render.rules).
+if command -v udevadm >/dev/null && [ -d /run/udev ]; then
+    udevadm control --reload || true
+    udevadm trigger --subsystem-match=drm --action=change || true
+fi
 SH
 script entanglement-server prerm <<'SH'
 #!/bin/sh
@@ -136,6 +144,10 @@ if [ -d /run/systemd/system ]; then
 fi
 if [ "$1" = purge ]; then
     rm -rf /etc/entanglement
+fi
+if [ "$1" = remove ] && command -v udevadm >/dev/null && [ -d /run/udev ]; then
+    udevadm control --reload || true
+    udevadm trigger --subsystem-match=drm --action=change || true
 fi
 SH
 script entanglement-web postinst <<'SH'

@@ -1,0 +1,8 @@
+# Entanglement (Debian and Ubuntu packages): lets every user use the GPU's
+# render nodes, as newer systemd does by default (Debian 13's systemd gives
+# them only to the "render" group and the user at the computer's own
+# screen). Remote desktop sessions need them: KWin streams the screen only
+# with OpenGL, and VA-API encodes video on the GPU. Render nodes allow
+# drawing and computing, not control of the screens (card0 is unchanged).
+# To undo: ln -s /dev/null /etc/udev/rules.d/70-entanglement-render.rules
+SUBSYSTEM=="drm", KERNEL=="renderD*", MODE="0666"
