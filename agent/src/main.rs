@@ -7,6 +7,8 @@ mod capture;
 mod frame;
 mod gnome;
 mod input;
+mod kde;
+mod keymap;
 mod pixel;
 mod rfb;
 mod zrle;
@@ -28,7 +30,7 @@ Reach it through SSH, for example:
     ssh -L 5900:/run/user/1000/entanglement/vnc.sock user@server
 then point a VNC viewer at localhost:5900.
 
-Desktops: GNOME (Plasma comes later).";
+Desktops: GNOME and KDE Plasma (from XDG_CURRENT_DESKTOP).";
 
 struct Options {
     socket: PathBuf,
@@ -92,19 +94,30 @@ fn main() {
 fn run() -> Result<()> {
     let o = options()?;
     let current = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    if !current.is_empty() && !current.split(':').any(|d| d == "GNOME") {
-        bail!("this desktop ({current}) is not supported yet: only GNOME so far");
-    }
-    let session = gnome::Session::start()?;
-    eprintln!("GNOME remote desktop session started, screen stream {}", session.node);
+    let is = |name: &str| current.split(':').any(|d| d.eq_ignore_ascii_case(name));
     let frames = Arc::new(frame::Frames::default());
-    capture::spawn(session.node, o.width, o.height, frames.clone());
     let socket = o.socket.clone();
-    session.on_closed(move || {
-        eprintln!("the desktop ended the session");
-        let _ = std::fs::remove_file(&socket);
-        std::process::exit(0);
-    })?;
+    let input: Arc<dyn input::Input> = if is("KDE") {
+        let session = kde::Session::start()?;
+        eprintln!("KWin screen stream {}", session.node);
+        // KWin's output already has its size (entanglement-session gives
+        // it to KWin): take what it sends.
+        capture::spawn(session.node, o.width, o.height, false, frames.clone());
+        Arc::new(session.input)
+    } else if is("GNOME") || current.is_empty() {
+        let session = gnome::Session::start()?;
+        eprintln!("GNOME remote desktop session started, screen stream {}", session.node);
+        // GNOME makes its virtual monitor the size asked for.
+        capture::spawn(session.node, o.width, o.height, true, frames.clone());
+        session.on_closed(move || {
+            eprintln!("the desktop ended the session");
+            let _ = std::fs::remove_file(&socket);
+            std::process::exit(0);
+        })?;
+        Arc::new(session.input)
+    } else {
+        bail!("this desktop ({current}) is not supported: GNOME and KDE Plasma are");
+    };
 
     for _ in 0..100 {
         if frames.latest().is_some() {
@@ -121,7 +134,7 @@ fn run() -> Result<()> {
     let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
     let server = Arc::new(rfb::Server {
         frames,
-        input: Arc::new(session.input),
+        input,
         name: format!("{user}@{} (Entanglement)", host.trim()),
         viewers: rfb::Viewers::new(o.socket.with_file_name("viewers")),
     });

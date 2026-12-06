@@ -9,5 +9,9 @@ license.workspace = true
 anyhow = "1"
 flate2 = "1"
 pipewire = "0.10"
+wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+xkbcommon = { version = "0.9", default-features = false }
+libc = "0.2"
 zbus = "5"
 serde = "1"

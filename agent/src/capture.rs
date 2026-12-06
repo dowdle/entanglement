@@ -12,13 +12,14 @@ use pw::spa::pod::Pod;
 use crate::frame::Frames;
 
 /// Starts reading PipeWire node `node` in a thread of its own. `width` and
-/// `height` are the size asked for: GNOME makes its virtual monitor that
-/// size. The process exits if the stream fails.
-pub fn spawn(node: u32, width: u32, height: u32, frames: Arc<Frames>) {
+/// `height` are the size asked for: with `exact` only that size is
+/// accepted (GNOME then makes its virtual monitor that size), otherwise any
+/// size, preferably that one. The process exits if the stream fails.
+pub fn spawn(node: u32, width: u32, height: u32, exact: bool, frames: Arc<Frames>) {
     std::thread::Builder::new()
         .name("capture".into())
         .spawn(move || {
-            if let Err(e) = run(node, width, height, frames) {
+            if let Err(e) = run(node, width, height, exact, frames) {
                 eprintln!("screen capture failed: {e}");
             }
             std::process::exit(1);
@@ -31,7 +32,7 @@ struct State {
     frames: Arc<Frames>,
 }
 
-fn run(node: u32, width: u32, height: u32, frames: Arc<Frames>) -> Result<()> {
+fn run(node: u32, width: u32, height: u32, exact: bool, frames: Arc<Frames>) -> Result<()> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
@@ -92,6 +93,23 @@ fn run(node: u32, width: u32, height: u32, frames: Arc<Frames>) -> Result<()> {
         })
         .register()?;
 
+    let size = if exact {
+        spa::pod::property!(
+            spa::param::format::FormatProperties::VideoSize,
+            Rectangle,
+            spa::utils::Rectangle { width, height }
+        )
+    } else {
+        spa::pod::property!(
+            spa::param::format::FormatProperties::VideoSize,
+            Choice,
+            Range,
+            Rectangle,
+            spa::utils::Rectangle { width, height },
+            spa::utils::Rectangle { width: 1, height: 1 },
+            spa::utils::Rectangle { width: 8192, height: 8192 }
+        )
+    };
     let format = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
         spa::param::ParamType::EnumFormat,
@@ -106,11 +124,7 @@ fn run(node: u32, width: u32, height: u32, frames: Arc<Frames>) -> Result<()> {
             VideoFormat::BGRx,
             VideoFormat::BGRA
         ),
-        spa::pod::property!(
-            spa::param::format::FormatProperties::VideoSize,
-            Rectangle,
-            spa::utils::Rectangle { width, height }
-        ),
+        size,
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoFramerate,
             Choice,

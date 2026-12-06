@@ -51,8 +51,35 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   sessions; a Debian PAM file; an SELinux policy module instead of the
   `xdm_exec_t` label.
 
-## 3. KDE Plasma
-- The Plasma backend of the session agent; the user picks GNOME or Plasma.
+## 3. KDE Plasma — done 2026-12-05
+- The agent picks its backend from `XDG_CURRENT_DESKTOP`. On Plasma it
+  talks to KWin's Wayland socket (found in the user's systemd environment):
+  the screen from `zkde_screencast_unstable_v1` (PipeWire, the pointer drawn
+  in), input through `org_kde_kwin_fake_input`. KWin runs with its virtual
+  backend at the session size.
+- VNC sends key symbols, KWin wants key codes: the agent turns one into the
+  other with the session's own keyboard layout (the XKB keymap KWin gives
+  every client), so non-US layouts work. It presses or lets go of Shift
+  and AltGr itself when a symbol needs another level than the viewer
+  holds (`@`, `<` on the ISO key).
+- Ending a session stops the user's `graphical-session.target` too: Plasma's
+  services (KWin, plasmashell…) are systemd user services that outlive
+  `startplasma-wayland` when the user also has an SSH login. A new session
+  clears such leftovers first. (systemctl runs through `sh`: started
+  directly in the user's SELinux context it runs in secure-execution mode
+  and ignores `XDG_RUNTIME_DIR`.)
+- `ENTANGLEMENT_TRACE` set on the unit now reaches the agent.
+- Tested in the VM: start over SSH, the launcher, typing every printable
+  ASCII character, Shift+Enter, Ctrl+End, the wheel, reconnecting to the
+  same session, logout (8 s; an unsaved document holds it up as on a
+  local desktop), `--end` leaves nothing running; GNOME unchanged.
+- Like a local desktop, Plasma locks the screen after 5 minutes without
+  input; the user unlocks with their password.
+- Later: KWin's libei input (`org.kde.KWin.EIS.RemoteDesktop`) once
+  fake_input goes away; leaving Plasma's on-screen keyboard and polkit
+  agent out of remote sessions (about 500 MB of the 1.3 GB a session
+  uses); the Wayland keymap changes when the user switches layouts are
+  followed, but not yet tested.
 
 ## 4. Linux client
 - GTK4 login window: server, user, password or SSH key, desktop choice.

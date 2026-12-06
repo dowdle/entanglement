@@ -1,6 +1,6 @@
 #!/bin/bash
 # In the test VM, as dev: connect TigerVNC (on a private Xvfb display :5)
-# to alice's Entanglement session the way the client will:
+# to alice's (or $VUSER's) Entanglement session the way the client will:
 #   socat gives the viewer a local port and runs
 #   "ssh alice@localhost entanglement-connect" for the connection.
 # Usage: view-test.sh [connect ARGS... | tunnel | stop]
@@ -17,11 +17,11 @@ sleep 0.5
 case $mode in
 connect)
     socat TCP-LISTEN:5900,bind=127.0.0.1,reuseaddr \
-        EXEC:"ssh -o LogLevel=ERROR alice@localhost entanglement-connect $*" \
+        EXEC:"ssh -o LogLevel=ERROR ${VUSER:-alice}@localhost entanglement-connect $*" \
         </dev/null >$P/relay.log 2>&1 & echo $! > $P/relay.pid ;;
 tunnel)
     ssh -o LogLevel=ERROR -o ExitOnForwardFailure=yes -N \
-        -L 5900:/run/user/$(id -u alice)/entanglement/vnc.sock alice@localhost \
+        -L 5900:/run/user/$(id -u ${VUSER:-alice})/entanglement/vnc.sock ${VUSER:-alice}@localhost \
         </dev/null >$P/relay.log 2>&1 & echo $! > $P/relay.pid ;;
 *) echo "usage: $0 [connect ARGS... | tunnel | stop]" >&2; exit 2 ;;
 esac

@@ -123,8 +123,12 @@ fn run(name: &str) -> Result<()> {
         ("XDG_SESSION_TYPE".into(), "wayland".into()),
         ("XDG_CURRENT_DESKTOP".into(), if desktop == Desktop::Gnome { "GNOME" } else { "KDE" }.into()),
     ];
-    if let Ok(lang) = std::env::var("LANG") {
-        env.push(("LANG".into(), lang));
+    // LANG from the system; ENTANGLEMENT_TRACE (set on the unit) makes the
+    // agent log every input event and screen update.
+    for name in ["LANG", "ENTANGLEMENT_TRACE"] {
+        if let Ok(v) = std::env::var(name) {
+            env.push((name.into(), v));
+        }
     }
     for (k, v) in pam.env() {
         env.retain(|(e, _)| *e != k);
@@ -138,6 +142,10 @@ fn run(name: &str) -> Result<()> {
         env.push(("DBUS_SESSION_BUS_ADDRESS".into(), format!("unix:path={runtime}/bus")));
     }
     record.session = env.iter().find(|(k, _)| k == "XDG_SESSION_ID").map(|(_, v)| v.clone()).unwrap_or_default();
+
+    // Leftovers of an earlier desktop session that did not end cleanly
+    // (the user has no other desktop session: checked above).
+    stop_graphical_session(&user, &env);
 
     let (w, h) = (width.to_string(), height.to_string());
     let mut desktop_proc = match desktop {
@@ -161,7 +169,7 @@ fn run(name: &str) -> Result<()> {
         if sig > 0 && ending.is_none() {
             eprintln!("asked to end the session (signal {sig})");
             ending = Some(Instant::now());
-            signal(&desktop_proc, libc::SIGTERM);
+            end_desktop(&user, &env, &desktop_proc);
         }
         if let Some(status) = desktop_proc.try_wait()? {
             eprintln!("the desktop ended ({status})");
@@ -194,12 +202,17 @@ fn run(name: &str) -> Result<()> {
         if ticks.is_multiple_of(30) && ending.is_none() && cfg.disconnected_timeout > 0 && disconnected_too_long(&user, cfg.disconnected_timeout) {
             eprintln!("nobody connected for {}: ending the session", plural(cfg.disconnected_timeout as usize, "minute"));
             ending = Some(Instant::now());
-            signal(&desktop_proc, libc::SIGTERM);
+            end_desktop(&user, &env, &desktop_proc);
         }
     }
 
     record.state = "ending".into();
     let _ = record.write();
+    // Whatever way the desktop ended, its parts that run as systemd user
+    // services must end with it (Plasma's do not when startplasma-wayland
+    // is stopped, and the user's systemd outlives the session if they are
+    // also logged in over SSH).
+    stop_graphical_session(&user, &env);
     if let Some(mut a) = agent {
         signal(&a, libc::SIGTERM);
         for _ in 0..20 {
@@ -238,6 +251,37 @@ fn spawn_as(user: &User, env: &[(String, String)], program: &str, args: &[&str])
         });
     }
     cmd.spawn()
+}
+
+/// Asks the desktop to end: its user services first, then the session
+/// program itself.
+fn end_desktop(user: &User, env: &[(String, String)], desktop: &Child) {
+    stop_graphical_session(user, env);
+    signal(desktop, libc::SIGTERM);
+}
+
+/// `systemctl --user stop graphical-session.target` as the user: GNOME's
+/// and Plasma's services are bound to it. (A user has only one desktop
+/// session, so this touches nothing else.)
+///
+/// Through `sh`: the first program started in the user's SELinux context
+/// runs in "secure execution" mode, in which systemctl ignores
+/// XDG_RUNTIME_DIR and cannot find the user's systemd; a program the shell
+/// starts runs normally.
+fn stop_graphical_session(user: &User, env: &[(String, String)]) {
+    let Ok(mut c) = spawn_as(user, env, "/bin/sh", &["-c", "exec systemctl --user stop graphical-session.target"]) else {
+        eprintln!("could not stop the desktop's services");
+        return;
+    };
+    // Plasma takes over 10 s to stop everything.
+    for _ in 0..300 {
+        if let Ok(Some(_)) = c.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = c.kill();
+    let _ = c.wait();
 }
 
 fn plural(n: usize, word: &str) -> String {

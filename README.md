@@ -94,8 +94,8 @@ who is not at the server's own screen and keyboard, so that remote
 sessions do not ask for administrator passwords. Over SSH this means
 administrators use sudo for these.
 
-The server needs GNOME (Plasma comes in stage 3) and nothing running on
-its own screen is required. A user can have only one desktop session:
+The server needs GNOME or KDE Plasma (6) and nothing running on its own
+screen is required. A user can have only one desktop session:
 GNOME and Plasma do not allow two for the same user.
 
 ## Connecting (until the client exists)
@@ -108,13 +108,14 @@ vncviewer localhost::5900
 ```
 
 The first connection starts the session (a few seconds); later ones
-return to it. Options for a new session: `entanglement-connect --size
-1920x1080`. `ssh user@server entanglement-connect --status` shows the
+return to it. Options for a new session: `entanglement-connect --desktop
+plasma --size 1920x1080` (the default desktop and size are set in
+`/etc/entanglement/entanglement.conf`). `ssh user@server entanglement-connect --status` shows the
 session, `--end` logs out of it.
 
 Logs: `journalctl -t entanglement-session` (the session, the agent and the
-desktop). `ENTANGLEMENT_TRACE=1` in the agent's environment logs every
-input event and screen update.
+desktop). `Environment=ENTANGLEMENT_TRACE=1` in a drop-in for
+`entanglement-session@.service` logs every input event and screen update.
 
 ## Testing
 
