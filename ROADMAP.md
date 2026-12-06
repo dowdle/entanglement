@@ -437,6 +437,17 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
       H.264 decoder and Opus sound, the clipboard both ways on Plasma 6.3
       (and still on Fedora's 6.8).
   - Later: a project URL for the packages; Ubuntu.
+  - Later: Enterprise Linux 10 packages (Red Hat Enterprise Linux 10 and
+    its rebuilds: AlmaLinux, Rocky Linux, CentOS Stream 10). Start from
+    the Fedora spec; to check on a test VM: whether EL10's Rust
+    toolchain is new enough (we need 1.88) or the build needs another
+    one; which build dependencies are in BaseOS/AppStream/CRB and which
+    need EPEL (opus, OpenH264/x264 for GStreamer, fuse-sshfs, bubblewrap);
+    GNOME on EL10 (its version, and that the Shell mode and remote
+    desktop API work); Plasma from EPEL (KDE SIG); the SELinux module
+    and the PAM file against EL10's policy; GTK and libadwaita versions
+    for the client (4.16 and 1.5 needed); then sessions, the client and
+    web access on an EL10 VM.
 
 ## Known limits
 
