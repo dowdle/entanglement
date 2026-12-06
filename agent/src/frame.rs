@@ -16,6 +16,11 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// A black picture.
+    pub fn blank(width: usize, height: usize) -> Frame {
+        Frame { width, height, pixels: vec![0; width * height], serial: 0 }
+    }
+
     pub fn row(&self, y: usize) -> &[u32] {
         &self.pixels[y * self.width..(y + 1) * self.width]
     }

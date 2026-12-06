@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::rfb::{self, Framebuffer, ServerMessage, ZrleDecoder};
+use crate::rfb::{self, Decoders, Framebuffer, ServerMessage};
 
 const ASKPASS_SOCKET: &str = "ENTANGLEMENT_ASKPASS_SOCKET";
 
@@ -578,9 +578,9 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
     let _ = out.send(rfb::setup(init.width, init.height));
     *ready = true;
     let _ = tx.send_blocking(Event::Ready { name: init.name });
-    let mut zrle = ZrleDecoder::default();
+    let mut decoders = Decoders::default();
     loop {
-        match rfb::read_message(&mut r, fb, &mut zrle)? {
+        match rfb::read_message(&mut r, fb, &mut decoders)? {
             ServerMessage::Update { resized, size_reply, cursor, sound: offered } => {
                 // No Extended Clipboard by the first update: the old way.
                 if clip.caps.load(Ordering::Relaxed) == 0 && !clip.plain.swap(true, Ordering::Relaxed) {

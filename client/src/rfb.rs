@@ -12,6 +12,7 @@ use flate2::{Decompress, FlushDecompress};
 
 const ENC_RAW: i32 = 0;
 const ENC_ZRLE: i32 = 16;
+const ENC_OPEN_H264: i32 = 50;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 const ENC_CURSOR_ALPHA: i32 = -314;
@@ -141,7 +142,8 @@ pub fn handshake(r: &mut impl Read, send: &mut impl FnMut(Vec<u8>)) -> Result<Se
 }
 
 /// What the client asks for once connected: 32-bit pixels whose bytes are
-/// blue, green, red, unused; ZRLE or raw updates; screen size changes; and
+/// blue, green, red, unused; ZRLE or raw updates (and H.264 for moving
+/// pictures, if it can be decoded); screen size changes; and
 /// a first full screen.
 pub fn setup(width: usize, height: usize) -> Vec<u8> {
     let mut m = vec![0, 0, 0, 0];
@@ -150,7 +152,11 @@ pub fn setup(width: usize, height: usize) -> Vec<u8> {
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&255u16.to_be_bytes());
     m.extend_from_slice(&[16, 8, 0, 0, 0, 0]);
-    let encodings = [ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES];
+    let mut encodings = vec![ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES];
+    // Moving pictures as H.264, if this computer decodes it.
+    if crate::h264::decoder().is_some() {
+        encodings.insert(0, ENC_OPEN_H264);
+    }
     m.extend_from_slice(&[2, 0]);
     m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
     for e in encodings {
@@ -284,7 +290,7 @@ pub enum ServerMessage {
 
 /// Reads one message from the server and applies screen updates to `fb`.
 /// The lock is taken only while pixels are copied, not while reading.
-pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleDecoder) -> Result<ServerMessage> {
+pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, dec: &mut Decoders) -> Result<ServerMessage> {
     match read_u8(r)? {
         0 => {
             read_u8(r)?;
@@ -313,8 +319,19 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
                             bail!("the server sent an update that is too large");
                         }
                         let data = read_vec(r, len)?;
-                        let px = zrle.decode(&data, w, h)?;
+                        let px = dec.zrle.decode(&data, w, h)?;
                         fb.lock().unwrap().put(x, y, w, h, &px)?;
+                    }
+                    ENC_OPEN_H264 => {
+                        let len = read_u32(r)? as usize;
+                        let flags = read_u32(r)?;
+                        if len > 64 << 20 {
+                            bail!("the server sent an update that is too large");
+                        }
+                        let data = read_vec(r, len)?;
+                        if let Some(px) = dec.h264.decode((x, y, w, h), flags, data)? {
+                            fb.lock().unwrap().put(x, y, w, h, &px)?;
+                        }
                     }
                     ENC_DESKTOP_SIZE => {
                         *fb.lock().unwrap() = Framebuffer::new(w, h);
@@ -426,6 +443,13 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, zrle: &mut ZrleD
 /// ZRLE: one zlib stream for the whole connection, rectangles in 64×64
 /// tiles. Pixels come as 3-byte CPIXELs (blue, green, red) with the
 /// pixel format `setup` asks for.
+/// The decoders of one connection.
+#[derive(Default)]
+pub struct Decoders {
+    pub zrle: ZrleDecoder,
+    pub h264: crate::h264::Contexts,
+}
+
 pub struct ZrleDecoder {
     z: Decompress,
     raw: Vec<u8>,
@@ -613,7 +637,7 @@ mod tests {
         msg.extend([0u8; 8]);
         msg.extend([2, 128, 1, 224, 0, 0, 0, 0]);
         let fb = Mutex::new(Framebuffer::new(400, 300));
-        let m = read_message(&mut &msg[..], &fb, &mut ZrleDecoder::default()).unwrap();
+        let m = read_message(&mut &msg[..], &fb, &mut Decoders::default()).unwrap();
         assert!(matches!(m, ServerMessage::Update { resized: true, size_reply: Some((1, 0)), cursor: None, sound: false }));
         let f = fb.lock().unwrap();
         assert_eq!((f.width, f.height), (640, 480));
@@ -640,7 +664,7 @@ mod tests {
         msg.extend((-259i32).to_be_bytes());
         msg.extend([255, 1, 0, 1, 255, 1, 0, 2, 0, 0, 0, 4, 1, 2, 3, 4, 255, 1, 0, 0]);
         let fb = Mutex::new(Framebuffer::new(4, 4));
-        let mut z = ZrleDecoder::default();
+        let mut z = Decoders::default();
         let r = &mut &msg[..];
         assert!(matches!(read_message(r, &fb, &mut z).unwrap(), ServerMessage::Update { sound: true, .. }));
         assert!(matches!(read_message(r, &fb, &mut z).unwrap(), ServerMessage::Sound(Sound::Begin)));
@@ -658,7 +682,7 @@ mod tests {
         msg.extend(0i32.to_be_bytes()); // raw
         msg.extend([255, 0, 0, 255, 0, 0, 0, 0]);
         let fb = Mutex::new(Framebuffer::new(4, 4));
-        let m = read_message(&mut &msg[..], &fb, &mut ZrleDecoder::default()).unwrap();
+        let m = read_message(&mut &msg[..], &fb, &mut Decoders::default()).unwrap();
         let ServerMessage::Update { cursor: Some(c), resized: false, .. } = m else { panic!("no pointer shape") };
         assert_eq!(c, PointerShape { width: 2, height: 1, hot_x: 1, hot_y: 0, rgba: vec![255, 0, 0, 255, 0, 0, 0, 0] });
     }
@@ -687,7 +711,7 @@ mod tests {
         assert_eq!(sent, b"RFB 003.008\n\x01\x01");
         let fb = Mutex::new(Framebuffer::new(2, 1));
         assert!(matches!(
-            read_message(&mut r, &fb, &mut ZrleDecoder::default()).unwrap(),
+            read_message(&mut r, &fb, &mut Decoders::default()).unwrap(),
             ServerMessage::Update { resized: false, size_reply: None, cursor: None, sound: false }
         ));
         assert_eq!(fb.lock().unwrap().data, [0, 0, 0, 255, 1, 2, 3, 255]);

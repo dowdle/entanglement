@@ -273,7 +273,29 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     the fake microphone's beeps reach the session's recording from 0.7 s,
     and it is let go when recording stops; sound goes on across window
     resizes; nothing is left after logging out.
-- Faster video (H.264, hardware encoding where available).
+- Faster video (H.264, hardware encoding where available): done (part 3).
+  - Agent (`h264`): a GStreamer pipeline per viewer (appsrc BGRx →
+    videoconvert → encoder → h264parse, Annex B, parameter sets with key
+    frames → appsink), with the first encoder that works: vah264lpenc,
+    vah264enc, nvh264enc, x264enc, openh264enc, v4l2h264enc, each set for
+    low latency (no B-frames, zero latency, screen content for OpenH264);
+    bitrate ~3 bits per pixel a second, 2–20 Mbit/s.
+  - To viewers that list "Open H.264" (50): once, within a second, 6
+    updates changed 60 % of the screen between them, updates are the
+    screen (an even size; an odd column or row goes as ZRLE) in H.264
+    (length, flags 1 on a new encoder, data); 400 ms after the last
+    change, the whole screen again in ZRLE, and back to ZRLE.
+  - Client: GStreamer decoding (vah264dec, nvh264dec, avdec_h264,
+    openh264dec), asked for only if a decoder is there. Web page: noVNC
+    1.5 has no H.264 decoder, so the page adds one (`h264.js`) with
+    WebCodecs, drawn in order through noVNC's drawing queue.
+  - Tested in the VM (openh264, software): a GStreamer test pattern at 30
+    fps in GNOME reaches TigerVNC 1.16, Chromium and the client as H.264
+    at 30 fps (~3 Mbit/s at 1280×800; a ball on black ~250 bytes a
+    frame), the agent using ~31 % of one core; Plasma to TigerVNC too;
+    the switch back to lossless each time it stops.
+  - Later: H.264 for only the moving part of the screen; a quality or
+    bandwidth setting.
 
 ## 8. Packages and administration
 - RPM and .deb packages, a configuration file, a list of sessions with

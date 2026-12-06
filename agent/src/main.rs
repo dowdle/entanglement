@@ -9,6 +9,7 @@ mod clipboard;
 mod files;
 mod frame;
 mod gnome;
+mod h264;
 mod input;
 mod kde;
 mod keymap;

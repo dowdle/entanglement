@@ -826,7 +826,7 @@ struct InputState {
 }
 
 /// ENTANGLEMENT_TRACE=1 logs pointer positions and keys.
-fn trace() -> bool {
+pub fn trace() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *T.get_or_init(|| std::env::var_os("ENTANGLEMENT_TRACE").is_some())
 }

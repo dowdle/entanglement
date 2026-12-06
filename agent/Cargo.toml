@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+gstreamer = "0.24"
+gstreamer-app = "0.24"
 anyhow = "1"
 flate2 = "1"
 pipewire = { version = "0.10", features = ["v0_3_49"] }

@@ -78,10 +78,12 @@ cargo build --release -p entanglement-client    # only the client
 The server needs Rust, the PipeWire development files (`pipewire-devel` on
 Fedora, `libpipewire-0.3-dev` on Debian/Ubuntu), clang (for the PipeWire
 bindings), the PAM development files (`pam-devel`, `libpam0g-dev`),
-`libxkbcommon-devel` and, for web access, Opus (`opus-devel`,
-`libopus-dev`). The client needs the GTK 4 (4.16 or newer) and
+`libxkbcommon-devel`, GStreamer (`gstreamer1-devel
+gstreamer1-plugins-base-devel`, `libgstreamer1.0-dev
+libgstreamer-plugins-base1.0-dev`) and, for web access, Opus
+(`opus-devel`, `libopus-dev`). The client needs the GTK 4 (4.16 or newer) and
 libadwaita (1.5 or newer) development files (`gtk4-devel libadwaita-devel`,
-`libgtk-4-dev libadwaita-1-dev`).
+`libgtk-4-dev libadwaita-1-dev`) and GStreamer's (as for the server).
 
 ## Installing the server (by hand, until there are packages)
 
@@ -106,7 +108,9 @@ administrators use sudo for these.
 
 The server needs GNOME or KDE Plasma (6) and nothing running on its own
 screen is required. For shared folders it needs sshfs; for web access,
-noVNC (`novnc`). A user can have only one desktop session: GNOME and
+noVNC (`novnc`). For moving pictures it uses an H.264 encoder for
+GStreamer if there is one: VA-API or NVIDIA hardware, x264, or OpenH264
+(`gstreamer1-plugin-openh264` on Fedora, from Cisco's repository). A user can have only one desktop session: GNOME and
 Plasma do not allow two for the same user.
 
 ## Connecting
@@ -134,6 +138,12 @@ the client log pointer positions and size requests.
 Copy and paste works both ways for text. What is copied on the client
 computer goes to the session only while the Entanglement window is the
 active one (or when it becomes active).
+
+While much of the screen keeps changing (a video, scrolling, a window
+being dragged), it comes as H.264, if the server has an encoder and the
+viewer a decoder (the client: GStreamer's VA-API, NVIDIA, libav or
+OpenH264 decoder; browsers: WebCodecs; TigerVNC 1.14 and newer); a
+moment after it stops, the screen is sent again without loss.
 
 Sound travels in the same SSH connection. Each session has its own
 "Entanglement" speakers and microphone (made its defaults): what the

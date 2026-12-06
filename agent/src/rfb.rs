@@ -31,6 +31,11 @@
 //! with the mount goes both ways in message 230, with a status message
 //! when the folder is mounted or the mount ends.
 //!
+//! Moving pictures: to viewers that take "Open H.264" (encoding 50), while
+//! much of the screen keeps changing, updates are the whole screen in
+//! H.264 (see `h264`); once it has been still for a moment, the whole
+//! screen is sent again without loss (ZRLE), and updates go back to ZRLE.
+//!
 //! The clipboard: Extended Clipboard for viewers that list it (the server
 //! sends its capabilities, says when the session copied text, and gives it
 //! when asked; the viewer does the same), the old cut text otherwise.
@@ -52,6 +57,7 @@ use crate::zrle;
 
 const ENC_RAW: i32 = 0;
 const ENC_ZRLE: i32 = 16;
+const ENC_OPEN_H264: i32 = 50;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 const ENC_CURSOR: i32 = -239;
@@ -91,6 +97,50 @@ const MAX_SIDE: usize = 8192;
 const RESIZE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const TILE: usize = 64;
+
+/// Moving pictures: H.264 once, within a second, at least `VIDEO_UPDATES`
+/// updates changed `VIDEO_AREA` screens' worth of pixels between them;
+/// lossless again after `STILL` without change.
+const VIDEO_UPDATES: usize = 6;
+const VIDEO_AREA: f64 = 0.6;
+const STILL: Duration = Duration::from_millis(400);
+
+/// One viewer's moving-picture state.
+#[derive(Default)]
+struct Video {
+    /// Sending H.264.
+    on: bool,
+    /// The last second's updates: when, and how much of the screen.
+    recent: std::collections::VecDeque<(Instant, f64)>,
+    last_change: Option<Instant>,
+    encoder: Option<crate::h264::Encoder>,
+    /// The encoder failed: ZRLE only from now on.
+    failed: bool,
+}
+
+impl Video {
+    /// An update changed `share` of the screen.
+    fn observe(&mut self, share: f64, h264: bool) {
+        let now = Instant::now();
+        self.last_change = Some(now);
+        self.recent.push_back((now, share));
+        while self.recent.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(1)) {
+            self.recent.pop_front();
+        }
+        let busy = self.recent.len() >= VIDEO_UPDATES && self.recent.iter().map(|r| r.1).sum::<f64>() >= VIDEO_AREA;
+        if busy && !self.on && h264 && !self.failed && crate::h264::encoder().is_some() {
+            if crate::trace() {
+                eprintln!("moving pictures: H.264");
+            }
+            self.on = true;
+        }
+    }
+
+    /// Time for the lossless picture.
+    fn still(&self) -> bool {
+        self.on && self.last_change.is_none_or(|t| t.elapsed() > STILL)
+    }
+}
 
 pub struct Server {
     pub frames: Arc<Frames>,
@@ -620,13 +670,14 @@ fn send_extras(
 
 fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Server, mut width: usize, mut height: usize) -> Result<()> {
     let mut zrle = zrle::Encoder::new();
+    let mut video = Video::default();
     let mut sent: Option<Arc<Frame>> = None;
     // The pointer as last sent: its serial (drawn into the picture) and
     // its shape's serial.
     let (mut sent_pointer, mut sent_shape) = (0, 0);
     let mut out = Vec::new();
     loop {
-        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked, offer_sound, offer_mic) = {
+        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked, offer_sound, offer_mic, h264) = {
             let mut s = shared.lock().unwrap();
             if s.gone {
                 return Ok(());
@@ -644,6 +695,7 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
                 s.resize_asked,
                 s.encodings.contains(&ENC_QEMU_AUDIO) && !s.sound_offered,
                 s.encodings.contains(&ENC_ENT_MICROPHONE) && !s.mic_offered,
+                s.encodings.contains(&ENC_OPEN_H264),
             )
         };
         // A refused size request is answered straight away, with the
@@ -679,9 +731,18 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
         let shape_due = cursor_enc.is_some() && pointer.shape.is_some() && pointer.shape_serial != sent_shape;
         let drawn = cursor_enc.is_none() && pointer.shape.is_some();
         let pointer_moved = drawn && pointer.serial != sent_pointer;
+        let still = video.still();
         let rects = match &sent {
             Some(old) if request.incremental && !new_size => {
-                if old.serial == frame.serial && !pointer_moved && !shape_due && !announce && !answered && !offer_sound && !offer_mic {
+                if old.serial == frame.serial
+                    && !pointer_moved
+                    && !shape_due
+                    && !announce
+                    && !answered
+                    && !offer_sound
+                    && !offer_mic
+                    && !still
+                {
                     server.frames.wait(frame.serial, Duration::from_millis(30));
                     continue;
                 }
@@ -690,17 +751,75 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
             _ => Some(vec![(0, 0, frame.width, frame.height)]),
         };
         let frame = if drawn { Arc::new(pointer.draw_into(&frame)) } else { frame };
-        let rects = rects.unwrap_or_else(|| changed_areas(sent.as_ref().unwrap(), &frame));
+        let mut rects = match rects {
+            Some(r) => r,
+            // Still again: everything once more, without loss.
+            None if still && sent.as_ref().is_some_and(|old| old.serial == frame.serial) => {
+                if crate::trace() {
+                    eprintln!("moving pictures: still, lossless");
+                }
+                video.on = false;
+                // Moving again later starts from nothing.
+                video.recent.clear();
+                vec![(0, 0, frame.width, frame.height)]
+            }
+            None => changed_areas(sent.as_ref().unwrap(), &frame),
+        };
+        if request.incremental && !new_size && !rects.is_empty() && !(still && !video.on) {
+            let changed: usize = rects.iter().map(|r| r.2 * r.3).sum();
+            video.observe(changed as f64 / (frame.width * frame.height) as f64, h264);
+        }
+        // Moving pictures: the screen in H.264 (an even size), and the odd
+        // column or row, if any, in ZRLE.
+        let mut h264_rect: Option<(usize, usize, Vec<u8>, u32)> = None;
+        if video.on && !rects.is_empty() {
+            let (w, h) = (frame.width & !1, frame.height & !1);
+            if video.encoder.as_ref().is_none_or(|e| (e.width, e.height) != (w, h)) {
+                video.encoder = None;
+                match crate::h264::Encoder::new(w, h) {
+                    Ok(e) => video.encoder = Some(e),
+                    Err(e) => {
+                        eprintln!("H.264: {e:#}");
+                        video.failed = true;
+                        video.on = false;
+                    }
+                }
+            }
+            if let Some(enc) = &mut video.encoder {
+                match enc.encode(&frame, w, h) {
+                    Ok(au) => {
+                        // 1: the viewer starts this rectangle's decoder afresh.
+                        let flags = if enc.fresh { 1 } else { 0 };
+                        enc.fresh = false;
+                        h264_rect = Some((w, h, au, flags));
+                        rects.clear();
+                        if frame.width > w {
+                            rects.push((w, 0, 1, frame.height));
+                        }
+                        if frame.height > h {
+                            rects.push((0, h, w, 1));
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("H.264: {e:#}");
+                        video.encoder = None;
+                        video.failed = true;
+                        video.on = false;
+                    }
+                }
+            }
+        }
         sent_pointer = pointer.serial;
         let size_rect = new_size || announce || answered;
-        if rects.is_empty() && !size_rect && !shape_due && !offer_sound && !offer_mic {
+        if rects.is_empty() && h264_rect.is_none() && !size_rect && !shape_due && !offer_sound && !offer_mic {
             sent = Some(frame);
             continue;
         }
 
         out.clear();
         out.extend_from_slice(&[0, 0]);
-        out.extend_from_slice(&((rects.len() + size_rect as usize + shape_due as usize + offer_sound as usize + offer_mic as usize) as u16).to_be_bytes());
+        let count = rects.len() + h264_rect.is_some() as usize + size_rect as usize + shape_due as usize + offer_sound as usize + offer_mic as usize;
+        out.extend_from_slice(&(count as u16).to_be_bytes());
         if offer_mic {
             rect_header(&mut out, 0, 0, frame.width, frame.height, ENC_ENT_MICROPHONE);
             shared.lock().unwrap().mic_offered = true;
@@ -727,6 +846,13 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
                 s.resize_asked = None;
             }
         }
+        if let Some((w, h, au, flags)) = &h264_rect {
+            // Open H.264: length, flags, then the H.264 data.
+            rect_header(&mut out, 0, 0, *w, *h, ENC_OPEN_H264);
+            out.extend_from_slice(&(au.len() as u32).to_be_bytes());
+            out.extend_from_slice(&flags.to_be_bytes());
+            out.extend_from_slice(au);
+        }
         for &(x, y, w, h) in &rects {
             rect_header(&mut out, x, y, w, h, encoding);
             if encoding == ENC_ZRLE {
@@ -744,7 +870,8 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
         shared.lock().unwrap().request = None;
         if crate::trace() {
             let pixels: usize = rects.iter().map(|r| r.2 * r.3).sum();
-            eprintln!("update: {} areas, {pixels} pixels, {} bytes ({})", rects.len(), out.len(), if encoding == ENC_ZRLE { "ZRLE" } else { "raw" });
+            let kind = if h264_rect.is_some() { "H.264" } else if encoding == ENC_ZRLE { "ZRLE" } else { "raw" };
+            eprintln!("update: {} areas, {pixels} pixels, {} bytes ({kind})", rects.len(), out.len());
         }
         writer.lock().unwrap().write_all(&out)?;
         sent = Some(frame);

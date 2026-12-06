@@ -3,6 +3,7 @@
 
 import RFB from './novnc/core/rfb.js';
 import Sound, { audioContext } from './sound.js';
+import H264Decoder, { ENCODING as H264, install as installH264, supported as h264Supported } from './h264.js';
 
 const $ = (id) => document.getElementById(id);
 let ws = null;
@@ -10,10 +11,18 @@ let rfb = null;
 let loggingOut = false;
 let lastError = '';
 let sound = null;
+// Moving pictures as H.264, where the browser decodes it.
+let h264 = false;
+h264Supported().then((ok) => {
+    h264 = ok;
+    if (ok) {
+        installH264(RFB);
+    }
+});
 let soundOn = localStorage.getItem('entanglement.sound') !== 'false';
 let micAllowed = localStorage.getItem('entanglement.microphone') === 'true';
 // For tests and troubleshooting (from the browser's console).
-window.entanglement = { get sound() { return sound; } };
+window.entanglement = { get sound() { return sound; }, get h264() { return h264; } };
 // What the session's clipboard and this browser's had last.
 let lastClip = '';
 
@@ -125,6 +134,9 @@ function start() {
     $('screen').hidden = false;
     $('bar').hidden = false;
     rfb = new RFB($('screen'), ws, {});
+    if (h264) {
+        rfb._decoders[H264] = new H264Decoder();
+    }
     rfb.resizeSession = true;
     rfb.scaleViewport = false;
     rfb.clipViewport = false;

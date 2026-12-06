@@ -1,0 +1,194 @@
+//! H.264 for moving pictures (video, scrolling, dragging), through
+//! GStreamer, with the best encoder this computer has: VA-API or NVIDIA
+//! hardware, else x264 or OpenH264 in software. Each viewer that takes
+//! VNC's "Open H.264" encoding gets its own encoder; it turns whole screen
+//! pictures into H.264 (Annex B, one access unit each, the parameter sets
+//! with each key frame).
+//!
+//! SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use gstreamer as gst;
+use gstreamer::prelude::*;
+use gstreamer_app as gst_app;
+
+use crate::frame::Frame;
+
+/// Encoders, best first, and the raw format each takes.
+const ENCODERS: [(&str, &str); 6] = [
+    ("vah264lpenc", "NV12"),
+    ("vah264enc", "NV12"),
+    ("nvh264enc", "NV12"),
+    ("x264enc", "I420"),
+    ("openh264enc", "I420"),
+    ("v4l2h264enc", "NV12"),
+];
+
+/// The encoder this computer has (None: no H.264), found once.
+pub fn encoder() -> Option<(&'static str, &'static str)> {
+    static FOUND: OnceLock<Option<(&str, &str)>> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        if let Err(e) = gst::init() {
+            eprintln!("H.264: GStreamer does not work: {e}");
+            return None;
+        }
+        // Each is tried for real: a hardware encoder may be installed
+        // without hardware that can do it.
+        for (name, format) in ENCODERS {
+            if gst::ElementFactory::find(name).is_none() {
+                continue;
+            }
+            match Encoder::start(name, format, 64, 64).and_then(|mut e| e.encode(&Frame::blank(64, 64), 64, 64)) {
+                Ok(au) if !au.is_empty() => {
+                    eprintln!("H.264: {name}");
+                    return Some((name, format));
+                }
+                Ok(_) => eprintln!("H.264: {name} gave nothing"),
+                Err(e) => eprintln!("H.264: {name} does not work: {e:#}"),
+            }
+        }
+        eprintln!("H.264: no encoder (install x264 or OpenH264 for GStreamer); moving pictures go as ZRLE");
+        None
+    })
+}
+
+/// Bits per second for a screen of this size: about 3 bits a pixel each
+/// second (6 Mbit/s for 1920×1080), within 2–20 Mbit/s.
+fn bitrate(width: usize, height: usize) -> u64 {
+    ((width * height * 3) as u64).clamp(2_000_000, 20_000_000)
+}
+
+pub struct Encoder {
+    pipeline: gst::Pipeline,
+    src: gst_app::AppSrc,
+    sink: gst_app::AppSink,
+    pub width: usize,
+    pub height: usize,
+    start: Instant,
+    /// Nothing sent yet: the viewer's decoder starts afresh.
+    pub fresh: bool,
+}
+
+/// Sets a property if the encoder has it (they differ between versions).
+fn set(e: &gst::Element, name: &str, value: &str) {
+    if e.has_property(name) {
+        e.set_property_from_str(name, value);
+    }
+}
+
+impl Encoder {
+    /// An encoder for pictures of `width`×`height` (both even).
+    pub fn new(width: usize, height: usize) -> Result<Encoder> {
+        let (name, format) = encoder().context("no H.264 encoder")?;
+        Encoder::start(name, format, width, height)
+    }
+
+    fn start(name: &str, format: &str, width: usize, height: usize) -> Result<Encoder> {
+        if !width.is_multiple_of(2) || !height.is_multiple_of(2) || width == 0 || height == 0 {
+            bail!("H.264 needs an even size, not {width}×{height}");
+        }
+        let desc = format!(
+            "appsrc name=src is-live=true format=time caps=video/x-raw,format=BGRx,width={width},height={height},framerate=0/1 \
+             ! videoconvert name=conv ! video/x-raw,format={format} ! {name} name=enc \
+             ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au \
+             ! appsink name=sink sync=false"
+        );
+        let pipeline = gst::parse::launch(&desc)?.downcast::<gst::Pipeline>().map_err(|_| anyhow::anyhow!("not a pipeline"))?;
+        let get = |n: &str| pipeline.by_name(n).with_context(|| format!("no {n}"));
+        let conv = get("conv")?;
+        set(&conv, "n-threads", "4");
+        let enc = get("enc")?;
+        let kbit = (bitrate(width, height) / 1000).to_string();
+        match name {
+            "x264enc" => {
+                set(&enc, "tune", "zerolatency");
+                set(&enc, "speed-preset", "veryfast");
+                set(&enc, "bitrate", &kbit);
+                set(&enc, "key-int-max", "600");
+            }
+            "openh264enc" => {
+                set(&enc, "usage-type", "screen");
+                set(&enc, "complexity", "low");
+                set(&enc, "rate-control", "bitrate");
+                set(&enc, "bitrate", &bitrate(width, height).to_string());
+                set(&enc, "gop-size", "600");
+                set(&enc, "enable-frame-skip", "false");
+            }
+            "nvh264enc" => {
+                set(&enc, "preset", "low-latency-hq");
+                set(&enc, "zerolatency", "true");
+                set(&enc, "rc-mode", "cbr");
+                set(&enc, "bitrate", &kbit);
+                set(&enc, "bframes", "0");
+                set(&enc, "gop-size", "600");
+            }
+            _ => {
+                // VA-API and V4L2.
+                set(&enc, "rate-control", "cbr");
+                set(&enc, "bitrate", &kbit);
+                set(&enc, "b-frames", "0");
+                set(&enc, "key-int-max", "600");
+                set(&enc, "target-usage", "7");
+            }
+        }
+        let src = get("src")?.downcast::<gst_app::AppSrc>().map_err(|_| anyhow::anyhow!("not an appsrc"))?;
+        let sink = get("sink")?.downcast::<gst_app::AppSink>().map_err(|_| anyhow::anyhow!("not an appsink"))?;
+        pipeline.set_state(gst::State::Playing).context("the encoder does not start")?;
+        Ok(Encoder { pipeline, src, sink, width, height, start: Instant::now(), fresh: true })
+    }
+
+    /// The top left `width`×`height` of `frame` as one H.264 access unit.
+    pub fn encode(&mut self, frame: &Frame, width: usize, height: usize) -> Result<Vec<u8>> {
+        if (width, height) != (self.width, self.height) || frame.width < width || frame.height < height {
+            bail!("the picture does not fit the encoder");
+        }
+        let mut data = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for &p in &frame.row(y)[..width] {
+                data.extend_from_slice(&p.to_le_bytes());
+            }
+        }
+        let mut buf = gst::Buffer::from_mut_slice(data);
+        buf.get_mut().unwrap().set_pts(gst::ClockTime::from_nseconds(self.start.elapsed().as_nanos() as u64));
+        self.src.push_buffer(buf).context("the encoder stopped")?;
+        let sample = self.sink.try_pull_sample(gst::ClockTime::from_seconds(2)).context("the encoder gave nothing")?;
+        let map = sample.buffer().context("no data")?.map_readable()?;
+        Ok(map.as_slice().to_vec())
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitrates() {
+        assert_eq!(bitrate(1920, 1080), 6_220_800);
+        assert_eq!(bitrate(640, 480), 2_000_000);
+        assert_eq!(bitrate(8192, 8192), 20_000_000);
+    }
+
+    #[test]
+    fn encodes_when_there_is_an_encoder() {
+        if encoder().is_none() {
+            return;
+        }
+        let mut e = Encoder::new(128, 96).unwrap();
+        let au = e.encode(&Frame::blank(130, 97), 128, 96).unwrap();
+        // Annex B, with the parameter sets (SPS, NAL type 7) and a key
+        // frame (IDR, 5).
+        assert_eq!(&au[..4], &[0, 0, 0, 1]);
+        let types: Vec<u8> = au.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 0x1f).collect();
+        assert!(types.contains(&7) && types.contains(&5), "{types:?}");
+        assert!(e.encode(&Frame::blank(130, 97), 130, 97).is_err());
+    }
+}
