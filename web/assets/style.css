@@ -6,8 +6,9 @@ html, body { margin: 0; height: 100%; font: 15px/1.4 system-ui, sans-serif; back
 main { display: flex; align-items: center; justify-content: center; min-height: 100%; padding: 1em; }
 form { background: var(--card); padding: 2em; border-radius: 12px; width: 22em; max-width: 100%;
        box-shadow: 0 2px 12px rgb(0 0 0 / 15%); display: flex; flex-direction: column; gap: .9em; }
-h1 { margin: 0; font-size: 1.5em; font-weight: 700; }
-.host { margin: -.6em 0 .2em; color: var(--muted); }
+h1 { margin: 0; font-size: 1.5em; font-weight: 700; display: flex; flex-direction: column; align-items: center; gap: .35em; }
+h1 .logo { width: 72px; height: 72px; }
+.host { margin: -.6em 0 .2em; color: var(--muted); text-align: center; }
 label { display: flex; flex-direction: column; gap: .3em; font-weight: 600; font-size: .9em; }
 input, select, textarea { font: inherit; font-weight: normal; padding: .5em .6em; border: 1px solid #8884; border-radius: 6px;
        background: var(--bg); color: var(--fg); }
