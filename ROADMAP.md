@@ -468,17 +468,66 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     application IDs io.github.dowdle.Entanglement (client) and
     io.github.dowdle.Entanglement.Agent, after the GitHub account.
   - Later: Ubuntu.
-  - Later: Enterprise Linux 10 packages (Red Hat Enterprise Linux 10 and
-    its rebuilds: AlmaLinux, Rocky Linux, CentOS Stream 10). Start from
-    the Fedora spec; to check on a test VM: whether EL10's Rust
-    toolchain is new enough (we need 1.88) or the build needs another
-    one; which build dependencies are in BaseOS/AppStream/CRB and which
-    need EPEL (opus, OpenH264/x264 for GStreamer, fuse-sshfs, bubblewrap);
-    GNOME on EL10 (its version, and that the Shell mode and remote
-    desktop API work); Plasma from EPEL (KDE SIG); the SELinux module
-    and the PAM file against EL10's policy; GTK and libadwaita versions
-    for the client (4.16 and 1.5 needed); then sessions, the client and
-    web access on an EL10 VM.
+  - Enterprise Linux 10 packages (RHEL 10, AlmaLinux, Rocky Linux,
+    CentOS Stream 10), done 2026-12-06: the Fedora spec builds unchanged
+    in an AlmaLinux 10 container (`el10build` in the Fedora VM, EPEL and
+    CRB on; Rust 1.97). Only web access (novnc) and Plasma need EPEL.
+    Tested on an AlmaLinux 10.3 VM (`entanglement-el10`, GNOME 49.5,
+    Plasma 6.7.5 from EPEL, virgl): install and SELinux (module, label,
+    no denials), GNOME and Plasma sessions, typing, sound, the clipboard
+    both ways, the client, web access, entanglement-admin. Differences:
+    no H.264 on EL10 (the client uses ZRLE); GTK 4.16 (the session's
+    layout does not follow the client's); Plasma needs a 3D GPU;
+    firewalld on with only SSH allowed; gnome-session 46 starts
+    `org.gnome.Shell@wayland`, so the Shell mode comes from
+    GNOME_SHELL_SESSION_MODE, not the drop-in; no X server, so tests use
+    the Python viewers and the client inside a Plasma session.
+  - Found on a real AlmaLinux server, fixed in 0.1.2:
+    - PipeWire not running: a user's systemd that was already running
+      when the desktop was installed (logged in over SSH, or lingering)
+      has `pipewire.socket` enabled but never started, so Mutter cannot
+      cast the screen. entanglement-session now starts pipewire.socket,
+      pipewire-pulse.socket and wireplumber.service when they are not
+      active, before the desktop.
+    - When the agent keeps stopping (5 times in a minute),
+      entanglement-session ends the session and writes the agent's last
+      error into the session record, which entanglement-connect shows the
+      viewer at once ("the desktop started, but its screen cannot be
+      shared: ..."); before, the session stayed up without an agent and
+      the viewer waited two minutes. The agent's messages go through
+      entanglement-session to keep the last one.
+    - `entanglement-admin list` SIZE: the agent writes the screen's
+      current size into its `viewers` note (`size = WxH`); root sees it,
+      others the starting size.
+  - Troubleshooting report (0.1.2): `sudo entanglement-admin report
+    [USER...]` and `entanglement --report` run the same bash script
+    (`data/report.sh`, built into both programs) and write
+    `entanglement-report-HOST-DATE.txt`: system, packages (with install
+    times), settings, sessions, PAM/polkit/SELinux, session and web logs,
+    denials, firewall, SSH settings and failed SSH logins by address; per
+    user their logind sessions, lingering, runtime folder, systemd user
+    services (PipeWire, WirePlumber, the desktop), screen (Mutter or
+    kscreen-doctor) and log; for the client its version, H.264 decoders,
+    Vulkan driver, log and crash dumps. 20 s limit per command; 2–9 s in
+    the test VMs. Read-only; no passwords or keys.
+  - Releases (GitHub pre-releases, with RPMs, .debs, source RPMs, the
+    User's Guide PDF and SHA256SUMS): v0.1.0 and v0.1.0-2 (Fedora 45,
+    Debian 13; EL10 RPMs added to 0.1.0-2 later), v0.1.2 (Fedora 45,
+    EL10, Debian 13), 2026-12-06. Version numbers: a code change raises
+    the version (0.1.x for fixes), the release after the dash is only for
+    rebuilds of the same code. 0.1.1 was a test build only.
+  - Later: Ubuntu.
+
+## Open issues
+
+- Debian 13 (GNOME 48, Plasma 6.3), known since 0.1.0-2: GNOME 48
+  sometimes puts the session scale back to 100 % right after it is set
+  (Mutter 48 lists only some scales: check and set it again for a few
+  seconds); Plasma 6.3 closes the screen stream on a second change of
+  scale and the agent exits (tolerate the close while reconfiguring);
+  Plasma 6.3's kscreen-doctor has no custom modes, so its sessions cannot
+  follow the window's size.
+- The session scale is untested on EL10.
 
 ## Known limits
 
