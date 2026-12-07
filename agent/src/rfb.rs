@@ -232,35 +232,72 @@ pub trait Resize: Send + Sync {
     }
 }
 
-/// How many viewers are connected and since when, kept in a small file
-/// (`viewers = N`, `since = UNIX TIME`) so the session can be ended after
-/// nobody has been connected for a while.
+/// How many viewers are connected and since when, and the screen's size,
+/// kept in a small file (`viewers = N`, `since = UNIX TIME`, `size = WxH`)
+/// so the session can be ended after nobody has been connected for a while
+/// and `entanglement-admin list` can show the size the screen has now.
 pub struct Viewers {
     file: Option<std::path::PathBuf>,
-    count: Mutex<usize>,
+    state: Mutex<ViewersState>,
+}
+
+#[derive(Default)]
+struct ViewersState {
+    count: usize,
+    /// When `count` last changed.
+    since: u64,
+    size: Option<(usize, usize)>,
 }
 
 impl Viewers {
     pub fn new(file: std::path::PathBuf) -> Viewers {
-        let v = Viewers { file: Some(file), count: Mutex::new(0) };
-        v.write(0);
+        let v = Viewers { file: Some(file), state: Mutex::new(ViewersState { since: now(), ..Default::default() }) };
+        v.write(&v.state.lock().unwrap());
         v
     }
 
-    fn change(&self, by: isize) {
-        let mut n = self.count.lock().unwrap();
-        *n = n.saturating_add_signed(by);
-        self.write(*n);
+    /// No file (for tests).
+    #[cfg(test)]
+    pub fn none() -> Viewers {
+        Viewers { file: None, state: Mutex::default() }
     }
 
-    fn write(&self, n: usize) {
+    fn change(&self, by: isize) {
+        let mut s = self.state.lock().unwrap();
+        s.count = s.count.saturating_add_signed(by);
+        s.since = now();
+        self.write(&s);
+    }
+
+    /// The screen's size now; written only when it changes.
+    pub fn set_size(&self, width: usize, height: usize) {
+        let mut s = self.state.lock().unwrap();
+        if s.size != Some((width, height)) {
+            s.size = Some((width, height));
+            self.write(&s);
+        }
+    }
+
+    fn write(&self, s: &ViewersState) {
         let Some(f) = &self.file else { return };
-        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut text = format!("viewers = {}\nsince = {}\n", s.count, s.since);
+        if let Some((w, h)) = s.size {
+            text += &format!("size = {w}x{h}\n");
+        }
         let tmp = f.with_extension("new");
-        if std::fs::write(&tmp, format!("viewers = {n}\nsince = {since}\n")).is_ok() {
+        if std::fs::write(&tmp, text).is_ok() {
             let _ = std::fs::rename(tmp, f);
         }
     }
+
+    #[cfg(test)]
+    fn text(&self) -> String {
+        std::fs::read_to_string(self.file.as_ref().unwrap()).unwrap()
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 pub fn serve(listener: UnixListener, server: Arc<Server>) -> Result<()> {
@@ -1102,6 +1139,21 @@ fn changed_areas(old: &Frame, new: &Frame) -> Vec<(usize, usize, usize, usize)> 
 mod tests {
     use super::*;
 
+    #[test]
+    fn viewers_note_keeps_since_when_the_size_changes() {
+        let dir = std::env::temp_dir().join(format!("ent-viewers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = Viewers::new(dir.join("viewers"));
+        assert!(!v.text().contains("size"));
+        v.change(1);
+        let since = v.state.lock().unwrap().since;
+        v.set_size(1152, 664);
+        assert_eq!(v.text(), format!("viewers = 1\nsince = {since}\nsize = 1152x664\n"));
+        v.change(-1);
+        assert!(v.text().starts_with("viewers = 0\n") && v.text().ends_with("size = 1152x664\n"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn frame(w: usize, h: usize, serial: u64, f: impl Fn(usize, usize) -> u32) -> Frame {
         let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| f(x, y)).collect();
         Frame { width: w, height: h, pixels, serial }
@@ -1165,7 +1217,7 @@ mod tests {
             frames: frames.clone(),
             input: log.clone(),
             name: "test".into(),
-            viewers: Viewers { file: None, count: Mutex::new(0) },
+            viewers: Viewers::none(),
             resize: None,
             sound: Default::default(),
             clipboard: Default::default(),
@@ -1250,7 +1302,7 @@ mod tests {
             frames: frames.clone(),
             input: Arc::new(NoInput),
             name: "t".into(),
-            viewers: Viewers { file: None, count: Mutex::new(0) },
+            viewers: Viewers::none(),
             resize: Some(Arc::new(Desk(frames.clone()))),
             sound: Default::default(),
             clipboard: Default::default(),
@@ -1314,7 +1366,7 @@ mod tests {
             frames,
             input: Arc::new(NoInput),
             name: "t".into(),
-            viewers: Viewers { file: None, count: Mutex::new(0) },
+            viewers: Viewers::none(),
             resize: None,
             sound: Default::default(),
             clipboard: Default::default(),
@@ -1401,7 +1453,7 @@ mod tests {
             frames,
             input: Arc::new(NoInput),
             name: "t".into(),
-            viewers: Viewers { file: None, count: Mutex::new(0) },
+            viewers: Viewers::none(),
             resize: None,
             sound: sound.clone(),
             clipboard: Default::default(),

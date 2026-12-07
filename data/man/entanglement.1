@@ -1,4 +1,4 @@
-.TH ENTANGLEMENT 1 2026-12 "Entanglement 0.1.0" "User Commands"
+.TH ENTANGLEMENT 1 2026-12 "Entanglement 0.1.2" "User Commands"
 .SH NAME
 entanglement \- connect to your desktop on an Entanglement server
 .SH SYNOPSIS
@@ -10,6 +10,8 @@ entanglement \- connect to your desktop on an Entanglement server
 .RB [ \-\-scale
 .IR SCALE ]
 .RI [[ USER @] SERVER [: PORT ]]
+.br
+.B entanglement \-\-report
 .SH DESCRIPTION
 Connects to your desktop session on an Entanglement server over SSH,
 starting it if needed. It uses the system's
@@ -59,6 +61,17 @@ to 167 %, for example) or
 so the picture stays sharp. GNOME and Plasma round the scale to steps of
 their own (Plasma to eighths: 167 % becomes 162.5 %). Viewers that do not
 set a scale, such as the web page, see the session at 100 %.
+.TP
+.B \-\-report
+Write a troubleshooting report about this computer and the client into
+one text file,
+.IR entanglement\-report\-HOST\-DATE.txt ,
+in the current folder, to send to whoever helps you: the system, the
+packages, the graphics and the H.264 decoders, your settings and the
+client's log and crashes. It only reads, and has no passwords or keys,
+but has host names, user names and addresses. On a server, use
+.B sudo entanglement\-admin report
+instead (it adds this when the client is installed there too).
 .PP
 These options are remembered in
 .I ~/.config/entanglement/client.conf

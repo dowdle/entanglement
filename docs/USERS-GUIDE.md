@@ -2,7 +2,7 @@
 
 # Entanglement User's Guide
 
-Version 0.1.0 · December 2026
+Version 0.1.2 · December 2026
 
 Entanglement is free software, licensed under the GNU General Public
 License, version 3 or later. Source code and packages:
@@ -111,13 +111,13 @@ There are three packages:
 **On Fedora:**
 
 ```
-sudo dnf install ./entanglement-server-0.1.0-1.fc45.x86_64.rpm
+sudo dnf install ./entanglement-server-0.1.2-1.fc45.x86_64.rpm
 ```
 
 **On Debian:**
 
 ```
-sudo apt install ./entanglement-server_0.1.0-1_amd64.deb
+sudo apt install ./entanglement-server_0.1.2-1_amd64.deb
 ```
 
 The package manager also installs what Entanglement needs, such as
@@ -145,8 +145,8 @@ starting screen size, the session limit, and more. See
 On the server, after the server package:
 
 ```
-sudo dnf install ./entanglement-web-0.1.0-1.fc45.x86_64.rpm     # Fedora
-sudo apt install ./entanglement-web_0.1.0-1_amd64.deb           # Debian
+sudo dnf install ./entanglement-web-0.1.2-1.fc45.x86_64.rpm     # Fedora
+sudo apt install ./entanglement-web_0.1.2-1_amd64.deb           # Debian
 ```
 
 Web access is **off until you turn it on**:
@@ -191,8 +191,8 @@ within 15 minutes, logins from that address are refused for a while.
 On each person's computer:
 
 ```
-sudo dnf install ./entanglement-client-0.1.0-1.fc45.x86_64.rpm   # Fedora
-sudo apt install ./entanglement-client_0.1.0-1_amd64.deb         # Debian
+sudo dnf install ./entanglement-client-0.1.2-1.fc45.x86_64.rpm   # Fedora
+sudo apt install ./entanglement-client_0.1.2-1_amd64.deb         # Debian
 ```
 
 **Entanglement** then appears among the computer's applications.
@@ -243,9 +243,10 @@ Notes:
 
 ### 5.1 The server's firewall
 
-**Fedora** uses firewalld. *Fedora Workstation's* standard firewall
-already allows SSH and all ports above 1024, so nothing needs to change.
-*Fedora Server's* allows SSH; for web access, open its port:
+**Fedora** and **Enterprise Linux** (RHEL, AlmaLinux, Rocky Linux) use
+firewalld. *Fedora Workstation's* standard firewall already allows SSH and
+all ports above 1024, so nothing needs to change. *Fedora Server's* and
+*Enterprise Linux's* allow SSH only; for web access, open its port:
 
 ```
 sudo firewall-cmd --permanent --add-port=8443/tcp
@@ -511,8 +512,8 @@ the session; full screen helps with some of them.
 
 ### 8.1 The `entanglement-admin` command
 
-`entanglement-admin` lists the sessions, ends them, and checks the
-settings. Anyone can list sessions; ending other people's sessions and
+`entanglement-admin` lists the sessions, ends them, checks the
+settings and writes troubleshooting reports. Anyone can list sessions; ending other people's sessions and
 seeing who is connected require root (use `sudo`).
 
 **Listing sessions:**
@@ -529,7 +530,7 @@ bob    KDE Plasma  1600x900  running  2026-12-06 12:55  no, since 2026-12-06 12:
 |---|---|
 | **USER** | whose session it is |
 | **DESKTOP** | GNOME or KDE Plasma |
-| **SIZE** | the desktop's current screen size |
+| **SIZE** | the desktop's current screen size (without root: the size it started with) |
 | **STATE** | `starting`, `running` or `ending` |
 | **STARTED** | when the session began |
 | **CONNECTED** | how many viewers are connected, or since when nobody has been (root only: others see `?`) |
@@ -568,6 +569,28 @@ folder_sharing = yes
 
 If the settings file has a mistake, it says what and where, and exits
 with status 1. The server then uses the defaults until the file is fixed.
+
+**Troubleshooting report:**
+
+```
+$ sudo entanglement-admin report
+Writing the report to /home/alice/entanglement-report-server-20261206-201500.txt ...
+  System
+  Packages
+  ...
+Done: /home/alice/entanglement-report-server-20261206-201500.txt (84213 bytes).
+```
+
+When something goes wrong, this gathers what is needed to find out why
+into one text file to send to whoever is helping you: the system and the
+desktops' packages, the settings, the sessions and their logs, SELinux or
+AppArmor denials, the firewall, and for each user with a session (and
+you) their desktop's services, PipeWire and logs. Name users to look at
+someone in particular: `sudo entanglement-admin report bob`. It only
+reads, and takes up to a minute. It has no passwords or keys, but has
+host names, user names and addresses in it: look it over before posting
+it in public. On a computer with only the client, `entanglement --report`
+writes the client's part (graphics, H.264 decoders, its log and crashes).
 
 ### 8.2 What people can do themselves
 
@@ -639,6 +662,12 @@ people connect with.
 | "The server is full" | The server runs `max_sessions` sessions already; see `sudo entanglement-admin`. |
 | Text in the session is tiny or huge | Check **Session scale** in the login window (or `--scale`). A session last used from the web page or another VNC viewer is at 100 % until the client sets its scale again. |
 | A session is stuck | `sudo entanglement-admin end USER`, then connect again. |
+| "The desktop started, but its screen cannot be shared" | The agent could not get the desktop's screen. If the message names PipeWire, check that it runs for that user (`systemctl --user status pipewire.socket` as them); Entanglement starts it when it can. See `journalctl -t entanglement-session`. |
+
+Anything else, or none of the above helps: run `sudo entanglement-admin
+report` on the server (or `entanglement --report` on your own computer,
+for problems with the client) and send the file it writes to whoever
+helps you (section 8.1).
 
 ## 10. How it works: a semi-technical overview
 

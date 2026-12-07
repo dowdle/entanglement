@@ -8,9 +8,11 @@
 //!    desktop session (GNOME and Plasma allow one per user);
 //! 2. opens a PAM session (service `entanglement`), which gives a logind
 //!    session with the user's runtime folder, D-Bus and PipeWire;
-//! 3. starts the desktop with no screen, and the agent, as the user;
-//! 4. waits: restarts the agent if it stops, ends the session after the
-//!    disconnected timeout, and when the desktop logs out closes the session.
+//! 3. starts PipeWire if it is not running, then the desktop with no
+//!    screen, and the agent, as the user;
+//! 4. waits: restarts the agent if it stops (and ends the session, telling
+//!    entanglement-connect why, if it keeps stopping), ends the session after
+//!    the disconnected timeout, and when the desktop logs out closes the session.
 //!
 //! SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -20,7 +22,9 @@ use std::ffi::CString;
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command};
+use std::io::BufRead;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -91,6 +95,16 @@ exec systemctl --user daemon-reload"#;
 /// viewer's (it wrote this script before its first change).
 const LAYOUT_UNDO: &str = r#"f="$XDG_RUNTIME_DIR/entanglement/layout-undo.sh"
 if [ -f "$f" ]; then sh "$f"; rm -f "$f"; fi"#;
+
+/// PipeWire (the screen and the sound go through it) and WirePlumber are
+/// started on demand by the user's systemd, but only by one that was
+/// started after they were installed: a user who stayed logged in (over SSH,
+/// or lingering) while the desktop was installed has them enabled and not
+/// running. Starts what is not running. Runs as the user.
+const PIPEWIRE: &str = r#"for u in pipewire.socket pipewire-pulse.socket wireplumber.service; do
+    systemctl --user --quiet is-active "$u" && continue
+    systemctl --user start "$u" 2>/dev/null && echo "started $u, which was not running" >&2
+done"#;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -197,6 +211,7 @@ fn run(name: &str) -> Result<()> {
     // (the user has no other desktop session: checked above).
     stop_graphical_session(&user, &env);
     run_as(&user, &env, LAYOUT_UNDO);
+    run_as(&user, &env, PIPEWIRE);
 
     let (w, h) = (width.to_string(), height.to_string());
     let mut desktop_proc = match desktop {
@@ -210,8 +225,11 @@ fn run(name: &str) -> Result<()> {
     if !cfg.folder_sharing {
         agent_args.push("--no-folder-sharing");
     }
-    let start_agent = || spawn_as(&user, &env, &agent_cmd, &agent_args);
+    // The agent's last error, to tell the user if it keeps stopping.
+    let agent_error = Arc::new(Mutex::new(String::new()));
+    let start_agent = || spawn_agent(&user, &env, &agent_cmd, &agent_args, &agent_error);
     let mut agent = Some(start_agent().context("could not start the agent")?);
+    let mut failure: Option<String> = None;
     record.state = "running".into();
     record.write()?;
     eprintln!("session {} running", record.session);
@@ -237,7 +255,17 @@ fn run(name: &str) -> Result<()> {
             if ending.is_none() {
                 agent_starts.retain(|t| t.elapsed() < Duration::from_secs(60));
                 if agent_starts.len() >= 5 {
-                    eprintln!("the agent keeps stopping ({status}); not starting it again");
+                    // A desktop nobody can see is of no use: end it, and
+                    // tell entanglement-connect why.
+                    eprintln!("the agent keeps stopping ({status}); ending the session");
+                    let why = agent_error.lock().unwrap().clone();
+                    failure = Some(if why.is_empty() {
+                        "the desktop started, but its screen cannot be shared".into()
+                    } else {
+                        format!("the desktop started, but its screen cannot be shared: {why}")
+                    });
+                    ending = Some(Instant::now());
+                    end_desktop(&user, &env, &desktop_proc);
                 } else {
                     eprintln!("the agent stopped ({status}); starting it again");
                     agent = start_agent().map_err(|e| eprintln!("could not start the agent: {e}")).ok();
@@ -287,12 +315,41 @@ fn run(name: &str) -> Result<()> {
     drop(pam);
     let _ = fs::remove_file(Record::path(&user.name));
     eprintln!("session ended");
+    if let Some(f) = failure {
+        // main writes the error for entanglement-connect.
+        bail!("{f} (the administrator can see more with: journalctl -t entanglement-session)");
+    }
     Ok(())
+}
+
+/// Starts the agent as the user; its messages go on to the journal, and
+/// the last one is kept in `last_error`.
+fn spawn_agent(user: &User, env: &[(String, String)], program: &str, args: &[&str], last_error: &Arc<Mutex<String>>) -> std::io::Result<Child> {
+    let mut cmd = command_as(user, env, program, args)?;
+    cmd.stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    if let Some(err) = child.stderr.take() {
+        let last = last_error.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                let line = line.trim();
+                if !line.is_empty() {
+                    *last.lock().unwrap() = line.strip_prefix("entanglement-agent: ").unwrap_or(line).to_string();
+                }
+            }
+        });
+    }
+    Ok(child)
 }
 
 /// Starts `program` as the user, in a process group of its own, with the
 /// session's environment.
 fn spawn_as(user: &User, env: &[(String, String)], program: &str, args: &[&str]) -> std::io::Result<Child> {
+    command_as(user, env, program, args)?.spawn()
+}
+
+fn command_as(user: &User, env: &[(String, String)], program: &str, args: &[&str]) -> std::io::Result<Command> {
     let name = CString::new(user.name.as_str())?;
     let (uid, gid) = (user.uid, user.gid);
     let home = if user.home.is_dir() { user.home.clone() } else { "/".into() };
@@ -310,7 +367,7 @@ fn spawn_as(user: &User, env: &[(String, String)], program: &str, args: &[&str])
             Ok(())
         });
     }
-    cmd.spawn()
+    Ok(cmd)
 }
 
 /// Asks the desktop to end: its user services first, then the session

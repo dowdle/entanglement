@@ -1,4 +1,4 @@
-.TH ENTANGLEMENT-ADMIN 8 2026-12 "Entanglement 0.1.0" "System Administration"
+.TH ENTANGLEMENT-ADMIN 8 2026-12 "Entanglement 0.1.2" "System Administration"
 .SH NAME
 entanglement-admin \- list and end Entanglement desktop sessions
 .SH SYNOPSIS
@@ -11,6 +11,9 @@ entanglement-admin \- list and end Entanglement desktop sessions
 .B entanglement-admin end \-\-all
 .br
 .B entanglement-admin config
+.br
+.B entanglement-admin report
+.RI [ USER ...]
 .SH DESCRIPTION
 .TP
 .B list
@@ -32,6 +35,28 @@ Check
 .I /etc/entanglement/entanglement.conf
 and show the settings in effect. With a mistake in the file, it says what
 it is and exits with status 1 (the server then uses the defaults).
+.TP
+.BR report " [\fIUSER\fR...]"
+Write a troubleshooting report: one text file,
+.IR entanglement\-report\-HOST\-DATE.txt ,
+in the current folder (or in
+.I /tmp
+if it cannot write there), with what is needed to find out why something
+goes wrong, to send to whoever is helping. It has the system and its
+desktops' packages, the settings, the sessions, the session and web logs,
+SELinux or AppArmor denials, the firewall and the SSH settings that
+matter; and for each
+.I USER
+(by default those with a session and the one running
+.BR sudo )
+their logind sessions, their systemd user services (PipeWire, WirePlumber,
+the desktop), their screen and their logs. If the client is installed too,
+its part of the report is added (as
+.B entanglement \-\-report
+writes it). Run it as root to see everything: without root it sees less.
+It only reads, and takes up to a minute. It has no passwords, SSH keys
+or private keys, but has host names, user names and addresses: look it
+over before posting it in public.
 .SH EXIT STATUS
 0 on success, 1 if anything failed.
 .SH SEE ALSO

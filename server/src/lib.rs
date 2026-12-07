@@ -326,6 +326,17 @@ pub fn viewers(user: &User) -> Option<(u32, u64)> {
     Some((k.get("viewers")?.parse().ok()?, k.get("since")?.parse().ok()?))
 }
 
+/// The session's screen size now (`WIDTHxHEIGHT`), from the same note:
+/// a viewer may have resized it since the session started.
+pub fn current_size(user: &User) -> Option<String> {
+    size_in(&fs::read_to_string(user.viewers_file()).ok()?)
+}
+
+fn size_in(note: &str) -> Option<String> {
+    let (w, h) = parse_size(parse_keys(note).get("size")?).ok()?;
+    Some(format!("{w}x{h}"))
+}
+
 // ------------------------------------------------------------ users
 
 #[derive(Clone, Debug)]
@@ -397,6 +408,13 @@ pub fn uid_min() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_size_from_the_agents_note() {
+        assert_eq!(size_in("viewers = 1\nsince = 5\nsize = 1152x664\n").as_deref(), Some("1152x664"));
+        assert_eq!(size_in("viewers = 1\nsince = 5\n"), None);
+        assert_eq!(size_in("size = 1x1\n"), None);
+    }
 
     #[test]
     fn config_file() {

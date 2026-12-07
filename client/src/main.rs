@@ -19,6 +19,7 @@ use gtk::{gio, glib};
 const USAGE: &str = "\
 Usage: entanglement [--menu-key KEY] [--h264 DECODER] [--scale SCALE]
                     [[USER@]SERVER[:PORT]]
+       entanglement --report
 
 Connects to your desktop session on an Entanglement server over SSH,
 starting it if needed. ssh's own settings apply (~/.ssh/config, keys, the
@@ -36,7 +37,15 @@ SSH agent).
                    (the default: as on this computer's screen), 100,
                    125, 150, 175, 200, 250 or 300 (percent).
 
-These are remembered for the next start.";
+These are remembered for the next start.
+
+  --report         writes a troubleshooting report (a text file in this
+                   folder) about this computer and the client, to send
+                   to whoever helps you; it has no passwords or keys.
+                   On a server, use: sudo entanglement-admin report";
+
+/// The troubleshooting report's script (also built into entanglement-admin).
+const REPORT: &str = include_str!("../../data/report.sh");
 
 fn main() -> glib::ExitCode {
     // Run by ssh to ask for a password or a new host key.
@@ -76,6 +85,17 @@ fn main() -> glib::ExitCode {
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return glib::ExitCode::SUCCESS;
+            }
+            "--report" if args.len() == 2 => {
+                let ok = std::process::Command::new("bash")
+                    .arg("-c")
+                    .arg(REPORT)
+                    .arg("entanglement --report")
+                    .env("ENT_REPORT_VERSION", env!("CARGO_PKG_VERSION"))
+                    .env("ENT_REPORT_COMMAND", "entanglement --report")
+                    .status()
+                    .is_ok_and(|s| s.success());
+                return if ok { glib::ExitCode::SUCCESS } else { glib::ExitCode::FAILURE };
             }
             "--version" => {
                 println!("entanglement {}", env!("CARGO_PKG_VERSION"));

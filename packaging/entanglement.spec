@@ -3,8 +3,8 @@
 # packaging/build-rpm.sh makes both and runs rpmbuild.
 
 Name:           entanglement
-Version:        0.1.0
-Release:        2%{?dist}
+Version:        0.1.2
+Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
 URL:            https://github.com/dowdle/entanglement
@@ -175,6 +175,23 @@ fi
 %{_mandir}/man1/entanglement.1*
 
 %changelog
+* Sun Dec 06 2026 Entanglement developers - 0.1.2-1
+- Troubleshooting report: asks firewalld only when it runs; counts
+  password guessing in the SSH log by address instead of listing it;
+  asks kscreen-doctor only in Plasma sessions (it hung in GNOME ones);
+  AppArmor on Debian 13; fewer harmless errors.
+
+* Sun Dec 06 2026 Entanglement developers - 0.1.1-1
+- entanglement-admin list: the SIZE column shows the screen's size now,
+  after a viewer has resized the session (it showed the starting size).
+- Sessions start PipeWire and WirePlumber when they are not running (a
+  user logged in while the desktop was installed had them stopped, so the
+  screen could not be shared and the session never started).
+- When the agent keeps stopping, the session ends and the viewer is told
+  why, instead of waiting two minutes.
+- Troubleshooting reports: sudo entanglement-admin report [USER...] on
+  servers, entanglement --report on computers with the client.
+
 * Sun Dec 06 2026 Entanglement developers - 0.1.0-2
 - Client: no crash when the pointer's picture changes on a scaled screen.
 - Client: --h264 chooses the H.264 decoder or turns H.264 off.

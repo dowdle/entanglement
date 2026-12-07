@@ -6,19 +6,29 @@
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use entanglement_server::{CONFIG_FILE, Config, Desktop, Record, User, local_time, unit_name, viewers};
+use entanglement_server::{CONFIG_FILE, Config, Desktop, Record, User, current_size, local_time, unit_name, viewers};
 
 const USAGE: &str = "\
 Usage: entanglement-admin [list]
        entanglement-admin end USER... | end --all
        entanglement-admin config
+       entanglement-admin report [USER...]
 
   list         the sessions on this server: who, which desktop, since when,
                and whether anyone is connected (run as root to see that)
   end USER     log USER out of their session (applications in it are
                closed; unsaved work is lost)
   end --all    end every session
-  config       check the settings file and show the settings in effect";
+  config       check the settings file and show the settings in effect
+  report       write a troubleshooting report (a text file in this folder)
+               with what is needed to find out why something goes wrong:
+               the system, packages, settings, sessions and logs, and for
+               each USER (by default those with a session and the one
+               running sudo) their desktop, PipeWire and logs. Run it as
+               root (sudo) to see everything. It has no passwords or keys.";
+
+/// The troubleshooting report's script (also built into the client).
+const REPORT: &str = include_str!("../../../data/report.sh");
 
 fn main() {
     if let Err(e) = run() {
@@ -55,6 +65,12 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("config") if args.len() == 1 => config(),
+        Some("report") => {
+            if args[1..].iter().any(|a| a.starts_with('-')) {
+                bail!("unknown option\n\n{USAGE}")
+            }
+            report(&args[1..])
+        }
         Some("-h" | "--help") => {
             println!("{USAGE}");
             Ok(())
@@ -79,7 +95,8 @@ fn list() -> Result<()> {
     }
     let mut rows = vec![["USER", "DESKTOP", "SIZE", "STATE", "STARTED", "CONNECTED"].map(String::from)];
     for r in &all {
-        let connected = match User::by_name(&r.user).ok().and_then(|u| viewers(&u)) {
+        let user = User::by_name(&r.user).ok();
+        let connected = match user.as_ref().and_then(viewers) {
             Some((0, since)) => format!("no, since {}", local_time(since)),
             Some((1, _)) => "1 viewer".into(),
             Some((n, _)) => format!("{n} viewers"),
@@ -87,7 +104,10 @@ fn list() -> Result<()> {
             None => "-".into(),
         };
         let desktop = Desktop::parse(&r.desktop).map_or(r.desktop.clone(), |d| d.title().to_string());
-        rows.push([r.user.clone(), desktop, r.size.clone(), r.state.clone(), local_time(r.started), connected]);
+        // The size now, if the agent has said (only root can read its
+        // note); otherwise the size the session started with.
+        let size = user.as_ref().and_then(current_size).unwrap_or_else(|| r.size.clone());
+        rows.push([r.user.clone(), desktop, size, r.state.clone(), local_time(r.started), connected]);
     }
     let widths: Vec<usize> = (0..6).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
     for row in rows {
@@ -95,6 +115,23 @@ fn list() -> Result<()> {
         println!("{}", line.join("  ").trim_end());
     }
     println!("{} of at most {max} sessions.", all.len());
+    Ok(())
+}
+
+/// Runs the report's script with bash; it says where the file went.
+fn report(users: &[String]) -> Result<()> {
+    let status = Command::new("bash")
+        .arg("-c")
+        .arg(REPORT)
+        .arg("entanglement-admin report")
+        .args(users)
+        .env("ENT_REPORT_VERSION", env!("CARGO_PKG_VERSION"))
+        .env("ENT_REPORT_COMMAND", "entanglement-admin report")
+        .status()
+        .context("could not run bash")?;
+    if !status.success() {
+        bail!("the report could not be written ({status})");
+    }
     Ok(())
 }
 

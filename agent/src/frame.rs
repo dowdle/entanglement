@@ -83,19 +83,39 @@ impl Pointer {
     }
 }
 
+/// Called with the new width and height when the screen's size changes.
+type SizeHook = Box<dyn Fn(usize, usize) + Send + Sync>;
+
 #[derive(Default)]
 pub struct Frames {
     latest: Mutex<Option<Arc<Frame>>>,
     pointer: Mutex<Pointer>,
     changed: Condvar,
+    on_size: std::sync::OnceLock<SizeHook>,
 }
 
 impl Frames {
     pub fn publish(&self, width: usize, height: usize, pixels: Vec<u32>) {
         let mut latest = self.latest.lock().unwrap();
+        let resized = latest.as_ref().is_none_or(|f| (f.width, f.height) != (width, height));
         let serial = latest.as_ref().map_or(1, |f| f.serial + 1);
         *latest = Some(Arc::new(Frame { width, height, pixels, serial }));
         self.changed.notify_all();
+        drop(latest);
+        if resized && let Some(hook) = self.on_size.get() {
+            hook(width, height);
+        }
+    }
+
+    /// Calls `hook` now with the current size (if there is a frame) and
+    /// again whenever the size changes. Only the first hook set counts.
+    pub fn on_size(&self, hook: impl Fn(usize, usize) + Send + Sync + 'static) {
+        let current = self.latest().map(|f| (f.width, f.height));
+        if self.on_size.set(Box::new(hook)).is_ok()
+            && let (Some((w, h)), Some(hook)) = (current, self.on_size.get())
+        {
+            hook(w, h);
+        }
     }
 
     pub fn latest(&self) -> Option<Arc<Frame>> {

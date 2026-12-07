@@ -174,5 +174,11 @@ fn run() -> Result<()> {
         clipboard: clip,
         layout: Arc::new(layout::Follower::new(is("KDE"), &o.socket)),
     });
+    let weak = Arc::downgrade(&server);
+    server.frames.on_size(move |w, h| {
+        if let Some(s) = weak.upgrade() {
+            s.viewers.set_size(w, h);
+        }
+    });
     rfb::serve(listener, server)
 }
