@@ -102,3 +102,31 @@ also in the libvirt user session, for the .deb packages and older desktops.
 - Building: Rust from rustup (`. ~/.cargo/env`), then
   `packaging/build-deb.sh`; installed with `sudo apt install
   ./target/packages/*.deb`. After building there, copy `Cargo.lock` back.
+
+
+# EL10 test VM
+
+`entanglement-el10`: AlmaLinux 10.3 with GNOME 49 and KDE Plasma 6.7
+(Plasma from EPEL), for the EL10 RPMs. Also in the libvirt user session.
+
+- Log in: `vm/el10/ssh.sh` (user `dev`, passwordless sudo, the same key;
+  SSH on 127.0.0.1:2224). `vm/el10/sync.sh` copies the source tree there.
+  Run one VM at a time.
+- Made from AlmaLinux's `AlmaLinux-10-GenericCloud-10.3-20261116.0`
+  image (CHECKSUM's signature checked against the AlmaLinux 10 key) with a
+  cloud-init seed (`vm/el10/seed/`); 4 CPUs, 8 GB, 40 GB, virgl 3D like the
+  Debian VM. EPEL and CRB are enabled; groups "Server with GUI" and
+  "KDE Plasma Workspaces"; default target multi-user; firewalld is on.
+- Test users alice (1001, SSH password `entangle-test-1`) and bob (1002);
+  `dev` can SSH to both, bob can SSH to alice (for the client). KWin's
+  socket is `wayland-0`. bob's Plasma auto-lock is off.
+- EL10 has no X server: no Xvfb, TigerVNC or xdotool, so `view-test.sh`
+  does not work. Test with the Python viewers (`rawvnc.py`, `typevnc.py`,
+  `sndvnc.py`, `clipvnc.py`, `webvnc.py`) on a socket made by `socat
+  UNIX-LISTEN:/tmp/a.sock,fork EXEC:"ssh alice@localhost
+  entanglement-connect"`, and the client inside bob's Plasma session.
+- No H.264 decoder in EL10 (EPEL's ffmpeg-free has none): the client uses
+  ZRLE.
+- Snapshot **clean-desktops**: updated, desktops and test users, no
+  Entanglement. The EL10 RPMs are built in the `el10build` container in
+  the Fedora VM (see the roadmap).

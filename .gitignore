@@ -10,3 +10,7 @@ target/
 /vm/debian/*
 !/vm/debian/ssh.sh
 !/vm/debian/sync.sh
+!/vm/el10/
+/vm/el10/*
+!/vm/el10/ssh.sh
+!/vm/el10/sync.sh
