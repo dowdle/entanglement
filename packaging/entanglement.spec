@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.1.3
+Version:        0.1.4
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -200,6 +200,13 @@ fi
 %endif
 
 %changelog
+* Tue Dec 08 2026 Entanglement developers - 0.1.4-1
+- GNOME: when Mutter refuses a new scale because its state changed
+  meanwhile, it is asked again (the session sometimes stayed at 100 %).
+- GNOME 40 (EL9): the pointer lands where it is put at 200 % (Mutter's
+  physical layout takes positions in screen pixels); scales are whole
+  there (150 % and 167 % become 200 %) unless fractional scaling is on.
+
 * Mon Dec 07 2026 Entanglement developers - 0.1.3-1
 - Enterprise Linux 9: server and web access packages (the client needs
   newer GTK and libadwaita than EL9 has, so it is not built there).

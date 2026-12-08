@@ -14,3 +14,7 @@ target/
 /vm/el10/*
 !/vm/el10/ssh.sh
 !/vm/el10/sync.sh
+!/vm/el9/
+/vm/el9/*
+!/vm/el9/ssh.sh
+!/vm/el9/sync.sh

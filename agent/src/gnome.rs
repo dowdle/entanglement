@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -29,8 +30,9 @@ pub struct Session {
 pub struct GnomeInput {
     rd: Proxy<'static>,
     stream: String,
-    /// The monitor's scale: Mutter takes pointer positions on the stream
-    /// in logical pixels (screen pixels divided by it).
+    /// What pointer positions are divided by: the monitor's scale, as
+    /// Mutter takes positions on the stream in logical pixels (screen
+    /// pixels divided by it); 1 in its physical layout (GNOME 40).
     pub scale: Arc<Mutex<f64>>,
 }
 
@@ -115,6 +117,20 @@ pub struct Resizer {
     /// The size the viewer asked for.
     asked: Mutex<(u32, u32)>,
     wake: Mutex<mpsc::Sender<()>>,
+    /// Mutter lays monitors out in physical pixels (`layout-mode` 2:
+    /// GNOME 40 without fractional scaling), where it scales only by
+    /// whole numbers.
+    physical: Arc<AtomicBool>,
+}
+
+/// Whether GetCurrentState's properties say the layout is physical.
+fn physical_layout(props: &HashMap<String, OwnedValue>) -> bool {
+    props.get("layout-mode").and_then(|v| u32::try_from(v).ok()) == Some(2)
+}
+
+/// The scale to aim for: in a physical layout the nearest whole one.
+fn reachable(scale: f64, physical: bool) -> f64 {
+    if physical { scale.round().max(1.0) } else { scale }
 }
 
 /// GNOME's scales as fractions, from its list (steps of 1/4, and 4/3,
@@ -142,17 +158,20 @@ impl Resizer {
             Ok(dc) => dc,
             Err(e) => {
                 eprintln!("no access to GNOME's display settings ({e}): the scale stays as it is");
-                return Resizer { capture, wanted, asked: Mutex::new(size), wake: Mutex::new(wake) };
+                return Resizer { capture, wanted, asked: Mutex::new(size), wake: Mutex::new(wake), physical: Arc::default() };
             }
         };
-        let w = wanted.clone();
+        let physical = Arc::new(AtomicBool::new(
+            dc.call::<_, _, State>("GetCurrentState", &()).is_ok_and(|state| physical_layout(&state.3)),
+        ));
+        let (w, p) = (wanted.clone(), physical.clone());
         let thread = std::thread::Builder::new().name("scale".into()).spawn(move || {
             while woken.recv().is_ok() {
                 while woken.try_recv().is_ok() {}
                 let t0 = Instant::now();
                 loop {
                     let (width, height, scale) = *w.lock().unwrap();
-                    match apply_scale(&dc, width, height, scale) {
+                    match apply_scale(&dc, width, height, scale, &p) {
                         Ok(Some(s)) => {
                             *applied.lock().unwrap() = s;
                             break;
@@ -162,6 +181,11 @@ impl Resizer {
                             eprintln!("GNOME's screen did not become {width}×{height}: scale not set");
                             break;
                         }
+                        // Mutter refuses a configuration made from a state
+                        // that changed meanwhile ("based on stale
+                        // information"), as when the size was still
+                        // settling: read it again.
+                        Err(_) if t0.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(100)),
                         Err(e) => {
                             eprintln!("cannot set GNOME's scale to {scale}: {e:#}");
                             break;
@@ -173,7 +197,7 @@ impl Resizer {
         if let Err(e) = thread {
             eprintln!("cannot start the scale thread ({e}): the scale stays as it is");
         }
-        Resizer { capture, wanted, asked: Mutex::new(size), wake: Mutex::new(wake) }
+        Resizer { capture, wanted, asked: Mutex::new(size), wake: Mutex::new(wake), physical }
     }
 }
 
@@ -181,7 +205,7 @@ impl crate::rfb::Resize for Resizer {
     fn resize(&self, width: u32, height: u32) -> Result<(u32, u32)> {
         *self.asked.lock().unwrap() = (width, height);
         let scale = self.wanted.lock().unwrap().2;
-        let (mw, mh) = monitor_size(width, height, scale);
+        let (mw, mh) = monitor_size(width, height, reachable(scale, self.physical.load(Ordering::Relaxed)));
         self.capture.crop(Some((width, height)));
         self.capture.resize(mw, mh)?;
         // Mutter may choose a scale of its own for the new size: set the
@@ -202,10 +226,18 @@ impl crate::rfb::Resize for Resizer {
     }
 }
 
-/// Gives the virtual monitor the supported scale nearest `scale`, once it
-/// is `width`×`height`, and returns that scale (None: not that size yet).
-fn apply_scale(dc: &Proxy, width: u32, height: u32, scale: f64) -> Result<Option<f64>> {
-    let (serial, monitors, logical, _): State = dc.call("GetCurrentState", &())?;
+/// Gives the virtual monitor the supported scale nearest `scale` (in a
+/// physical layout, nearest the whole scale nearest it), once it
+/// is `width`×`height`, and returns what pointer positions are divided by
+/// (None: not that size yet): the scale, or 1 when Mutter lays monitors
+/// out in physical pixels (`layout-mode` 2: GNOME 40 without fractional
+/// scaling), where the stream takes positions in its own pixels.
+fn apply_scale(dc: &Proxy, width: u32, height: u32, scale: f64, layout: &AtomicBool) -> Result<Option<f64>> {
+    let (serial, monitors, logical, props): State = dc.call("GetCurrentState", &())?;
+    let physical = physical_layout(&props);
+    layout.store(physical, Ordering::Relaxed);
+    let scale = reachable(scale, physical);
+    let divisor = |s: f64| if physical { 1.0 } else { s };
     // The session has one monitor: the virtual one.
     let (spec, modes, _) = monitors.into_iter().next().context("GNOME has no monitor")?;
     let Some(mode) = modes.into_iter().find(|m| (m.1, m.2) == (width as i32, height as i32)) else {
@@ -214,13 +246,13 @@ fn apply_scale(dc: &Proxy, width: u32, height: u32, scale: f64) -> Result<Option
     let chosen = mode.5.iter().copied().min_by(|a, b| (a - scale).abs().total_cmp(&(b - scale).abs())).unwrap_or(1.0);
     let now = logical.iter().find(|l| l.5.contains(&spec)).map(|l| l.2);
     if now.is_some_and(|s| (s - chosen).abs() < 0.001) {
-        return Ok(Some(chosen));
+        return Ok(Some(divisor(chosen)));
     }
     let config: MonitorsConfig = vec![(0, 0, chosen, 0, true, vec![(spec.0.clone(), mode.0.clone(), HashMap::new())])];
     // 1: temporary (not saved in the user's monitors.xml).
     dc.call::<_, _, ()>("ApplyMonitorsConfig", &(serial, 1u32, config, HashMap::<String, Value>::new()))?;
-    eprintln!("GNOME's screen {width}×{height} at scale {chosen}");
-    Ok(Some(chosen))
+    eprintln!("GNOME's screen {width}×{height} at scale {chosen}{}", if physical { " (physical layout)" } else { "" });
+    Ok(Some(divisor(chosen)))
 }
 
 /// Text types offered and taken, best first.
@@ -372,6 +404,15 @@ impl Input for GnomeInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_layouts_take_whole_scales() {
+        assert_eq!(super::reachable(1.5, true), 2.0);
+        assert_eq!(super::reachable(1.67, true), 2.0);
+        assert_eq!(super::reachable(1.25, true), 1.0);
+        assert_eq!(super::reachable(1.67, false), 1.67);
+        assert_eq!(super::monitor_size(1601, 1001, super::reachable(1.67, true)), (1602, 1002));
+    }
 
     #[test]
     fn monitor_sizes_fit_the_scale() {

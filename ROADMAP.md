@@ -515,6 +515,26 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     - KWin grants `zkde_screencast` only to `/usr/bin/entanglement-agent`
       itself: a wrapper script that runs another binary is refused.
     - The agent's capture logs why it skips buffers when tracing.
+  - Resizing and scale on EL9 (GNOME 40), fixed in 0.1.4 (2026-12-08),
+    tested with a new test viewer (`vm/resizevnc.py`: SetDesktopSize and
+    the "Ent" 5 scale; local only, like the other Python viewers):
+    - Resizing is exact (1440×900 to 1920×1080, odd sizes too).
+    - `ApplyMonitorsConfig` can fail with "based on stale information"
+      when Mutter's state changed meanwhile, and the scale stayed at 100 %
+      (any GNOME): the scale thread retries any error for 5 s.
+    - Mutter's `layout-mode` (GetCurrentState properties): 2, physical, is
+      GNOME 40 without fractional scaling. There the stream takes pointer
+      positions in screen pixels (dividing by the scale put a click at
+      (800,32) on (400,16)), and only whole scales exist (Mutter 40 snaps
+      them to whole logical pixels: 1605×1005 offered 2.14). The agent
+      reads the layout: positions are divided by the scale only in the
+      logical layout; in the physical one the scale wanted is rounded
+      (150 % and 167 % become 200 %) and the monitor is padded for it.
+    - With fractional scaling on (`experimental-features
+      ['scale-monitor-framebuffer']`) GNOME 40 is logical: 125 % and
+      150 % exact, 167 % becomes 175 % (no 5/3 in Mutter 40).
+    - Checked by clicking GNOME's clock (the calendar opens) at 200 %
+      (physical) and 150 % (logical) on EL9 and 150 % on Fedora (GNOME 51).
   - Found on a real AlmaLinux server, fixed in 0.1.2:
     - PipeWire not running: a user's systemd that was already running
       when the desktop was installed (logged in over SSH, or lingering)
@@ -548,7 +568,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     Debian 13; EL10 RPMs added to 0.1.0-2 later), v0.1.2 (Fedora 45,
     EL10, Debian 13), 2026-12-06; v0.1.3 (Fedora 45, EL10, EL9 without
     the client, Debian 13), 2026-12-07 (EL10 and Debian sessions last run
-    with 0.1.2). Version numbers: a code change raises
+    with 0.1.2); v0.1.4 (same packages), 2026-12-08. Version numbers: a code change raises
     the version (0.1.x for fixes), the release after the dash is only for
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
@@ -563,7 +583,6 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   Plasma 6.3's kscreen-doctor has no custom modes, so its sessions cannot
   follow the window's size.
 - The session scale is untested on EL10.
-- Resizing and the session scale are untested on EL9 (GNOME 40).
 
 ## Known limits
 
