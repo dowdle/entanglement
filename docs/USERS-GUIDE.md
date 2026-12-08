@@ -117,10 +117,31 @@ There are three packages:
 sudo dnf install ./entanglement-server-0.1.6-1.fc45.x86_64.rpm
 ```
 
+**On Enterprise Linux 10** (RHEL 10, AlmaLinux, Rocky Linux):
+
+```
+sudo dnf install ./entanglement-server-0.1.6-1.el10.x86_64.rpm
+```
+
+**On Enterprise Linux 9** (GNOME only: its KDE Plasma 5 cannot be
+shared):
+
+```
+sudo dnf install ./entanglement-server-0.1.6-1.el9.x86_64.rpm
+```
+
 **On Debian:**
 
 ```
 sudo apt install ./entanglement-server_0.1.6-1_amd64.deb
+```
+
+On Enterprise Linux, **web access** (noVNC) and **KDE Plasma** come from
+**EPEL**; turn it on before installing them:
+
+```
+sudo dnf install epel-release
+sudo dnf config-manager --set-enabled crb
 ```
 
 The package manager also installs what Entanglement needs, such as
@@ -149,8 +170,12 @@ On the server, after the server package:
 
 ```
 sudo dnf install ./entanglement-web-0.1.6-1.fc45.x86_64.rpm     # Fedora
+sudo dnf install ./entanglement-web-0.1.6-1.el10.x86_64.rpm     # EL 10
+sudo dnf install ./entanglement-web-0.1.6-1.el9.x86_64.rpm      # EL 9
 sudo apt install ./entanglement-web_0.1.6-1_amd64.deb           # Debian
 ```
+
+(On Enterprise Linux, with EPEL on: section 4.1.)
 
 Web access is **off until you turn it on**:
 
@@ -195,8 +220,12 @@ On each person's computer:
 
 ```
 sudo dnf install ./entanglement-client-0.1.6-1.fc45.x86_64.rpm   # Fedora
+sudo dnf install ./entanglement-client-0.1.6-1.el10.x86_64.rpm   # EL 10
 sudo apt install ./entanglement-client_0.1.6-1_amd64.deb         # Debian
 ```
+
+There is no client for Enterprise Linux 9 (its GTK and libadwaita are
+too old): from there, use web access, or the client on another computer.
 
 **Entanglement** then appears among the computer's applications.
 

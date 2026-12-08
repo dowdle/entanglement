@@ -574,6 +574,15 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     clicks right (GNOME 200 %, Plasma 162.5 %). bob's Plasma screen locker
     was on in the Debian VM (it locked after ~10 min idle and caught a
     click): Autolock is now off there, as on the EL9 VM.
+  - Session scale with 0.1.6 on Fedora 45 (2026-12-08), full run from
+    the packages (two rounds per desktop): GNOME 51 (logical layout) kept
+    every scale, 167 % exactly 5/3, never reset; Plasma 6.8 took every
+    scale and size exactly and closed no streams. Clock clicks right
+    (GNOME 167 %, Plasma 162.5 %); no crashes. With this, all four test
+    systems have had the full scale test with 0.1.6.
+  - User's Guide §4 (2026-12-08): install commands for Enterprise Linux
+    10 and 9 (EPEL for web access and Plasma; no client on EL9) beside
+    Fedora and Debian; the PDF in the v0.1.6 release replaced with it.
   - Session scale now, by desktop (all tested 2026-12-08 at 100, 125,
     150, 167 and 200 %, sizes exact, pointer checked by clicking the
     clock; every desktop with 0.1.6):
