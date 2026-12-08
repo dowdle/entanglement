@@ -128,7 +128,7 @@ fn run() -> Result<()> {
         // KWin's output already has its size (entanglement-session gives
         // it to KWin): take what it sends.
         let capture = capture::spawn(session.node, o.width, o.height, false, frames.clone());
-        (Arc::new(session.input), Some(Arc::new(kde::Resizer::new(session.screen, capture, (o.width, o.height)))))
+        (Arc::new(session.input), Some(kde::Resizer::new(session.screen, capture, (o.width, o.height))))
     } else if is("GNOME") || current.is_empty() {
         let session = gnome::Session::start()?;
         eprintln!("GNOME remote desktop session started, screen stream {}", session.node);

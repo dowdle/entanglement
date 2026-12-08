@@ -171,12 +171,22 @@ impl Resizer {
             while woken.recv().is_ok() {
                 while woken.try_recv().is_ok() {}
                 let t0 = Instant::now();
+                // Once set, the scale is watched for a while: Mutter 48
+                // sometimes puts it back to 1 just after (when it handles
+                // the stream's new size), and it is set again.
+                let mut settled: Option<Instant> = None;
                 loop {
                     let (width, height, scale) = *w.lock().unwrap();
                     match apply_scale(&dc_thread, width, height, scale, &p) {
-                        Ok(Some(s)) => {
+                        Ok(Some((s, changed))) => {
                             *applied.lock().unwrap() = s;
-                            break;
+                            if changed || settled.is_none() {
+                                settled = Some(Instant::now());
+                            }
+                            if settled.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) || t0.elapsed() > Duration::from_secs(15) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(250));
                         }
                         Ok(None) if t0.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(100)),
                         Ok(None) => {
@@ -266,11 +276,12 @@ fn unscale_for(dc: &Proxy, width: u32, height: u32) -> Result<()> {
 
 /// Gives the virtual monitor the supported scale nearest `scale` (in a
 /// physical layout, nearest the whole scale nearest it), once it
-/// is `width`×`height`, and returns what pointer positions are divided by
-/// (None: not that size yet): the scale, or 1 when Mutter lays monitors
+/// is `width`×`height`, and returns what pointer positions are divided by,
+/// and whether it had to change the scale (None: not that size yet).
+/// Positions are divided by the scale, or by 1 when Mutter lays monitors
 /// out in physical pixels (`layout-mode` 2: GNOME 40 without fractional
 /// scaling), where the stream takes positions in its own pixels.
-fn apply_scale(dc: &Proxy, width: u32, height: u32, scale: f64, layout: &AtomicBool) -> Result<Option<f64>> {
+fn apply_scale(dc: &Proxy, width: u32, height: u32, scale: f64, layout: &AtomicBool) -> Result<Option<(f64, bool)>> {
     let (serial, monitors, logical, props): State = dc.call("GetCurrentState", &())?;
     let physical = physical_layout(&props);
     layout.store(physical, Ordering::Relaxed);
@@ -284,13 +295,13 @@ fn apply_scale(dc: &Proxy, width: u32, height: u32, scale: f64, layout: &AtomicB
     let chosen = mode.5.iter().copied().min_by(|a, b| (a - scale).abs().total_cmp(&(b - scale).abs())).unwrap_or(1.0);
     let now = logical.iter().find(|l| l.5.contains(&spec)).map(|l| l.2);
     if now.is_some_and(|s| (s - chosen).abs() < 0.001) {
-        return Ok(Some(divisor(chosen)));
+        return Ok(Some((divisor(chosen), false)));
     }
     let config: MonitorsConfig = vec![(0, 0, chosen, 0, true, vec![(spec.0.clone(), mode.0.clone(), HashMap::new())])];
     // 1: temporary (not saved in the user's monitors.xml).
     dc.call::<_, _, ()>("ApplyMonitorsConfig", &(serial, 1u32, config, HashMap::<String, Value>::new()))?;
     eprintln!("GNOME's screen {width}×{height} at scale {chosen}{}", if physical { " (physical layout)" } else { "" });
-    Ok(Some(divisor(chosen)))
+    Ok(Some((divisor(chosen), true)))
 }
 
 /// Text types offered and taken, best first.

@@ -54,7 +54,9 @@ impl crate::rfb::Resize for Resizer {
 /// Starts reading PipeWire node `node` in a thread of its own. `width` and
 /// `height` are the size asked for: with `exact` only that size is
 /// accepted (GNOME then makes its virtual monitor that size), otherwise any
-/// size, preferably that one. The process exits if the stream fails.
+/// size, preferably that one. The process exits if the stream fails, or
+/// (`exact`: GNOME) if it goes away; otherwise (KWin, whose closing streams
+/// the KWin side replaces) the capture waits for the next node.
 pub fn spawn(node: u32, width: u32, height: u32, exact: bool, frames: Arc<Frames>) -> Resizer {
     let (tx, rx) = pw::channel::channel();
     let retry = tx.clone();
@@ -123,7 +125,7 @@ fn run(
                 return;
             }
             // Error, or the stream went away after it had been running.
-            if matches!(new, Error(_)) || (matches!(new, Unconnected) && !matches!(old, Connecting) && sw.get().is_none()) {
+            if matches!(new, Error(_)) || (exact && matches!(new, Unconnected) && !matches!(old, Connecting) && sw.get().is_none()) {
                 ml.quit();
             }
         })

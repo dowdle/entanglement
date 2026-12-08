@@ -64,6 +64,9 @@ pub struct Screen {
     socket: PathBuf,
     /// The output's scale, shared with the input.
     scale: Arc<Mutex<f64>>,
+    /// KWin closed the stream in use (Plasma 6.3 does on some scale
+    /// changes): a new one is opened.
+    closes: Option<mpsc::Receiver<()>>,
 }
 
 /// Resizes the Plasma session's screen (see the module's notes).
@@ -98,8 +101,10 @@ struct State {
     node: Option<u32>,
     failed: Option<String>,
     keys: Arc<Mutex<Option<KeyTable>>>,
-    /// The stream the agent reads: when KWin closes it, the session is over.
+    /// The stream the agent reads: when KWin closes it, a new one is
+    /// opened (or, before there is a resizer, the session is over).
     current: Arc<Mutex<Option<Stream>>>,
+    closed: Option<mpsc::Sender<()>>,
     /// Once running, where new streams' nodes (or errors) go.
     new_nodes: Option<mpsc::Sender<Result<u32, String>>>,
     ext_data_control: Option<ext_dc::DcManager>,
@@ -189,7 +194,9 @@ impl Dispatch<Stream, ()> for State {
                 // resize.
                 if s.current.lock().unwrap().as_ref().is_some_and(|c| c.id() == st.id()) {
                     eprintln!("KWin closed the screen stream");
-                    std::process::exit(0);
+                    if s.closed.as_ref().is_none_or(|tx| tx.send(()).is_err()) {
+                        std::process::exit(0);
+                    }
                 }
             }
             _ => {}
@@ -333,7 +340,10 @@ impl Session {
         }
         let (tx, nodes) = mpsc::channel();
         st.new_nodes = Some(tx);
-        let screen = Screen { conn: conn.clone(), screencast: sc, qh: qh.clone(), current: st.current.clone(), nodes, socket, scale };
+        let (tx, closes) = mpsc::channel();
+        st.closed = Some(tx);
+        let screen =
+            Screen { conn: conn.clone(), screencast: sc, qh: qh.clone(), current: st.current.clone(), nodes, socket, scale, closes: Some(closes) };
         // Keep reading KWin's events (keymap changes, the stream closing);
         // when KWin goes away the session is over.
         std::thread::Builder::new().name("kwin".into()).spawn(move || {
@@ -349,9 +359,38 @@ impl Session {
 }
 
 impl Resizer {
-    /// `size`: the size the session started with.
-    pub fn new(screen: Screen, capture: crate::capture::Resizer, size: (u32, u32)) -> Resizer {
-        Resizer { screen: Mutex::new(screen), capture, size: Mutex::new(size) }
+    /// `size`: the size the session started with. When KWin closes the
+    /// stream in use, a new one of the same size and scale is opened (a
+    /// few times; then the session is over).
+    pub fn new(mut screen: Screen, capture: crate::capture::Resizer, size: (u32, u32)) -> Arc<Resizer> {
+        let closes = screen.closes.take();
+        let r = Arc::new(Resizer { screen: Mutex::new(screen), capture, size: Mutex::new(size) });
+        let weak = Arc::downgrade(&r);
+        if let Some(closes) = closes {
+            let spawned = std::thread::Builder::new().name("kwin-reopen".into()).spawn(move || {
+                let mut recent: Vec<Instant> = Vec::new();
+                while closes.recv().is_ok() {
+                    let Some(r) = weak.upgrade() else { return };
+                    recent.retain(|t| t.elapsed() < Duration::from_secs(30));
+                    recent.push(Instant::now());
+                    if recent.len() > 5 {
+                        eprintln!("KWin keeps closing the screen stream: the session has ended");
+                        std::process::exit(0);
+                    }
+                    let s = r.screen.lock().unwrap();
+                    let (w, h) = *r.size.lock().unwrap();
+                    let scale = *s.scale.lock().unwrap();
+                    if let Err(e) = r.stream(&s, w, h, scale) {
+                        eprintln!("cannot open a new screen stream ({e:#}): the session has ended");
+                        std::process::exit(0);
+                    }
+                }
+            });
+            if let Err(e) = spawned {
+                eprintln!("cannot watch the screen stream ({e})");
+            }
+        }
+        r
     }
 }
 
@@ -369,6 +408,11 @@ impl Resizer {
         // the right, is cut off). Viewers that get another size than they
         // asked for may ask again and again.
         let scale = set_mode(&s.socket, width.div_ceil(8) * 8, height, scale)?;
+        self.stream(s, width, height, scale)
+    }
+
+    /// Reads a new stream of the output, `width`×`height` at `scale`.
+    fn stream(&self, s: &Screen, width: u32, height: u32, scale: f64) -> Result<(u32, u32)> {
         // A region stream of the new size (in logical pixels, drawn at the
         // scale; up to a pixel larger, cut off by the capture); then the
         // capture moves to it and the old stream is closed.

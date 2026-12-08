@@ -2,7 +2,7 @@
 
 # Entanglement User's Guide
 
-Version 0.1.5 · December 2026
+Version 0.1.6 · December 2026
 
 Entanglement is free software, licensed under the GNU General Public
 License, version 3 or later. Source code and packages:
@@ -114,13 +114,13 @@ There are three packages:
 **On Fedora:**
 
 ```
-sudo dnf install ./entanglement-server-0.1.5-1.fc45.x86_64.rpm
+sudo dnf install ./entanglement-server-0.1.6-1.fc45.x86_64.rpm
 ```
 
 **On Debian:**
 
 ```
-sudo apt install ./entanglement-server_0.1.5-1_amd64.deb
+sudo apt install ./entanglement-server_0.1.6-1_amd64.deb
 ```
 
 The package manager also installs what Entanglement needs, such as
@@ -148,8 +148,8 @@ starting screen size, the session limit, and more. See
 On the server, after the server package:
 
 ```
-sudo dnf install ./entanglement-web-0.1.5-1.fc45.x86_64.rpm     # Fedora
-sudo apt install ./entanglement-web_0.1.5-1_amd64.deb           # Debian
+sudo dnf install ./entanglement-web-0.1.6-1.fc45.x86_64.rpm     # Fedora
+sudo apt install ./entanglement-web_0.1.6-1_amd64.deb           # Debian
 ```
 
 Web access is **off until you turn it on**:
@@ -194,8 +194,8 @@ within 15 minutes, logins from that address are refused for a while.
 On each person's computer:
 
 ```
-sudo dnf install ./entanglement-client-0.1.5-1.fc45.x86_64.rpm   # Fedora
-sudo apt install ./entanglement-client_0.1.5-1_amd64.deb         # Debian
+sudo dnf install ./entanglement-client-0.1.6-1.fc45.x86_64.rpm   # Fedora
+sudo apt install ./entanglement-client_0.1.6-1_amd64.deb         # Debian
 ```
 
 **Entanglement** then appears among the computer's applications.

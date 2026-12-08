@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.1.5
+Version:        0.1.6
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -200,6 +200,13 @@ fi
 %endif
 
 %changelog
+* Tue Dec 08 2026 Entanglement developers - 0.1.6-1
+- GNOME: the session scale is watched for a few seconds after it is set
+  and set again if GNOME puts it back (GNOME 48 did, for 167 % and 200 %).
+- KDE Plasma: when KWin closes the screen stream (Plasma 6.3 does on
+  scale changes), a new one is opened; the viewer stayed disconnected
+  before.
+
 * Tue Dec 08 2026 Entanglement developers - 0.1.5-1
 - GNOME with fractional scaling: GNOME Shell 49 (EL10) could crash when
   the scale and size changed together; the scale is set to 1 first when

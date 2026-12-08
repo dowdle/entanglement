@@ -546,6 +546,17 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     frame larger than the stream's buffer. `unscale_for`: before a resize
     to a size that is not whole at the current scale (logical layout),
     the agent sets scale 1 first; 0 crashes in 6 runs after.
+  - Scale on Debian 13, 0.1.6 (2026-12-08), the two issues known since
+    0.1.0-2: GNOME 48 (logical layout) put 167 % and 200 % back to 1 a
+    moment after they were set, every time (Mutter, after the stream's
+    resize); the scale thread now watches the scale for 3 s after setting
+    it and sets it again. Plasma 6.3 closed the stream in use on scale
+    changes (9 of 10) and the agent exited: KWin's Closed event now opens
+    a new region stream of the same size and scale (a `kwin-reopen`
+    thread; more than 5 closes in 30 s ends the session), and the capture
+    no longer quits when a KWin stream goes away (it waits for the new
+    node; GNOME's still ends the session). Clicks on the clock right at
+    175 % (GNOME) and 162.5 % (Plasma).
   - Found on a real AlmaLinux server, fixed in 0.1.2:
     - PipeWire not running: a user's systemd that was already running
       when the desktop was installed (logged in over SSH, or lingering)
@@ -579,20 +590,15 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     Debian 13; EL10 RPMs added to 0.1.0-2 later), v0.1.2 (Fedora 45,
     EL10, Debian 13), 2026-12-06; v0.1.3 (Fedora 45, EL10, EL9 without
     the client, Debian 13), 2026-12-07 (EL10 and Debian sessions last run
-    with 0.1.2); v0.1.4 and v0.1.5 (same packages), 2026-12-08. Version numbers: a code change raises
+    with 0.1.2); v0.1.4, v0.1.5 and v0.1.6 (same packages), 2026-12-08. Version numbers: a code change raises
     the version (0.1.x for fixes), the release after the dash is only for
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
 
 ## Open issues
 
-- Debian 13 (GNOME 48, Plasma 6.3), known since 0.1.0-2: GNOME 48
-  sometimes puts the session scale back to 100 % right after it is set
-  (Mutter 48 lists only some scales: check and set it again for a few
-  seconds); Plasma 6.3 closes the screen stream on a second change of
-  scale and the agent exits (tolerate the close while reconfiguring);
-  Plasma 6.3's kscreen-doctor has no custom modes, so its sessions cannot
-  follow the window's size.
+- Plasma 6.3 (Debian 13): kscreen-doctor has no custom modes, so its
+  sessions cannot follow the window's size.
 - GNOME 49 (EL10) with fractional scaling: the first pointer motion
   after a scale change lands at x = 0 or y = 0; the next one is right
   (Mutter, also on a fresh session). Not worked around: a priming motion
