@@ -482,6 +482,39 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     `org.gnome.Shell@wayland`, so the Shell mode comes from
     GNOME_SHELL_SESSION_MODE, not the drop-in; no X server, so tests use
     the Python viewers and the client inside a Plasma session.
+  - Enterprise Linux 9 packages (RHEL 9, AlmaLinux, Rocky Linux), done
+    2026-12-07 in 0.1.3: **server and web access, GNOME only.** Built in
+    an AlmaLinux 9.9 container (`el9build` in the Fedora VM, EPEL and CRB
+    on; Rust 1.97). The client cannot be built: gtk-rs needs GTK 4.16,
+    libadwaita 1.5 and Pango 1.50, EL9 has 4.12, 1.4 and 1.48. The spec
+    has a `client` build condition, off when `rhel < 10` (cargo builds
+    only the server, agent and web crates; `stage.sh` takes `NO_CLIENT=1`),
+    and the EL9 server requires `gnome-shell`. Tested on an AlmaLinux 9.9
+    VM (`entanglement-el9`, port 2225, GNOME 40.10, Plasma 5.27.12 from
+    EPEL, virgl; EL9 still has Xvfb/TigerVNC). Findings:
+    - GNOME 40 stopped at once ("Could not get seat for session"): it
+      does not go headless by itself. For `gnome-shell` 40 and older
+      entanglement-session writes an `org.gnome.Shell@wayland.service`
+      drop-in with `--headless` (and the Shell mode). Then the picture,
+      typing, sound, the clipboard both ways and the Shell mode work.
+    - libxkbcommon 1.0 turns € into the deprecated Euro key symbol
+      (0x13a4), which no layout has; `classic_keysym` answers 0x20ac for
+      it. Compared all of U+0020–U+FFFF between EL9 and Fedora: the
+      other differences are box drawing, shapes and old currencies.
+    - KDE Plasma 5.27 cannot be shared: the stream negotiates and runs and
+      KWin makes memfd buffers, but no frame ever comes. In KWin 5.27
+      `Output::outputChange`, which drives screencast recording, is only
+      emitted by the DRM and nested-Wayland backends, not `--virtual`
+      (fixed in KWin 6). Its kscreen-doctor also crashes on the virtual
+      output. entanglement-session refuses Plasma before 6 at once with a
+      message (version from `X-KDE-PluginInfo-Version` in
+      `/usr/share/wayland-sessions/plasma.desktop`; running
+      `kwin_wayland --version` as root was an SELinux denial). A
+      screenshot-polling capture through KWin's ScreenShot2 D-Bus would be
+      the only way around it; not done (user's choice).
+    - KWin grants `zkde_screencast` only to `/usr/bin/entanglement-agent`
+      itself: a wrapper script that runs another binary is refused.
+    - The agent's capture logs why it skips buffers when tracing.
   - Found on a real AlmaLinux server, fixed in 0.1.2:
     - PipeWire not running: a user's systemd that was already running
       when the desktop was installed (logged in over SSH, or lingering)
@@ -513,17 +546,12 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   - Releases (GitHub pre-releases, with RPMs, .debs, source RPMs, the
     User's Guide PDF and SHA256SUMS): v0.1.0 and v0.1.0-2 (Fedora 45,
     Debian 13; EL10 RPMs added to 0.1.0-2 later), v0.1.2 (Fedora 45,
-    EL10, Debian 13), 2026-12-06. Version numbers: a code change raises
+    EL10, Debian 13), 2026-12-06; v0.1.3 (Fedora 45, EL10, EL9 without
+    the client, Debian 13), 2026-12-07 (EL10 and Debian sessions last run
+    with 0.1.2). Version numbers: a code change raises
     the version (0.1.x for fixes), the release after the dash is only for
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
-
-- **0.1.3 (2026-12-07):** Enterprise Linux 9 (AlmaLinux 9.9 test VM
-  `entanglement-el9`): server and web access only (the client needs GTK
-  4.16 / libadwaita 1.5 / Pango 1.50), GNOME 40 only. GNOME 40 needed
-  `gnome-shell --headless`. KWin 5.27 sends no frames for a `--virtual`
-  output (only DRM and nested backends emit `outputChange`), so Plasma 5
-  sessions are refused with a clear message. € typed with libxkbcommon 1.0.
 
 ## Open issues
 
@@ -535,8 +563,12 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   Plasma 6.3's kscreen-doctor has no custom modes, so its sessions cannot
   follow the window's size.
 - The session scale is untested on EL10.
+- Resizing and the session scale are untested on EL9 (GNOME 40).
 
 ## Known limits
+
+- Enterprise Linux 9: no client (GTK/libadwaita too old) and no KDE
+  Plasma (KWin 5 casts no picture of a virtual screen); GNOME only.
 
 - Only characters the session's keyboard layout has can be typed: GNOME
   (mutter 51 looks a symbol up in the current layout only) and KWin
