@@ -566,6 +566,14 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     three runs of the 150 % → 167 % change that crashed GNOME Shell 49
     before 0.1.5, no crashes; KWin 6.7 closed no streams. No SELinux
     denials. No fixes needed.
+  - Session scale with 0.1.6 on Debian 13 (2026-12-08), full run from
+    the packages (two rounds per desktop): GNOME 48 kept every scale (the
+    agent set 175 % again 4 times after Mutter reset it); Plasma 6.3 took
+    every scale and KWin closed the stream 9 times without the viewer
+    noticing; resizing Plasma 6.3 is still refused (open issue). Clock
+    clicks right (GNOME 200 %, Plasma 162.5 %). bob's Plasma screen locker
+    was on in the Debian VM (it locked after ~10 min idle and caught a
+    click): Autolock is now off there, as on the EL9 VM.
   - Session scale now, by desktop (all tested 2026-12-08 at 100, 125,
     150, 167 and 200 %, sizes exact, pointer checked by clicking the
     clock; every desktop with 0.1.6):
