@@ -559,9 +559,16 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     175 % (GNOME) and 162.5 % (Plasma). Fedora (GNOME 51, Plasma 6.8)
     unchanged with 0.1.6: KWin 6.8 never closed a stream, so the
     reopening was not needed there.
+  - Session scale with 0.1.6 on EL9 and EL10 (2026-12-08), from the
+    packages: GNOME 40 and 49 in their default physical layout (whole
+    scales) and with fractional scaling on, Plasma 6.7; sizes exact, the
+    clock clicks right (GNOME 200 % and 150/167 %, Plasma 162.5 %). EL10:
+    three runs of the 150 % → 167 % change that crashed GNOME Shell 49
+    before 0.1.5, no crashes; KWin 6.7 closed no streams. No SELinux
+    denials. No fixes needed.
   - Session scale now, by desktop (all tested 2026-12-08 at 100, 125,
     150, 167 and 200 %, sizes exact, pointer checked by clicking the
-    clock):
+    clock; every desktop with 0.1.6):
 
     | Desktop | Layout | 150 % | 167 % | Notes |
     |---|---|---|---|---|
@@ -607,8 +614,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     the client, Debian 13), 2026-12-07 (EL10 and Debian sessions last run
     with 0.1.2); v0.1.4, v0.1.5 and v0.1.6 (same packages), 2026-12-08.
     Sessions run with each release's own packages: 0.1.4 Fedora and EL9;
-    0.1.5 Fedora and EL10; 0.1.6 Fedora and Debian (the others built and
-    passed their tests). Version numbers: a code change raises the
+    0.1.5 Fedora and EL10; 0.1.6 Fedora, Debian, EL9 and EL10 (all four). Version numbers: a code change raises the
     version (0.1.x for fixes), the release after the dash is only for
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
