@@ -556,7 +556,22 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     thread; more than 5 closes in 30 s ends the session), and the capture
     no longer quits when a KWin stream goes away (it waits for the new
     node; GNOME's still ends the session). Clicks on the clock right at
-    175 % (GNOME) and 162.5 % (Plasma).
+    175 % (GNOME) and 162.5 % (Plasma). Fedora (GNOME 51, Plasma 6.8)
+    unchanged with 0.1.6: KWin 6.8 never closed a stream, so the
+    reopening was not needed there.
+  - Session scale now, by desktop (all tested 2026-12-08 at 100, 125,
+    150, 167 and 200 %, sizes exact, pointer checked by clicking the
+    clock):
+
+    | Desktop | Layout | 150 % | 167 % | Notes |
+    |---|---|---|---|---|
+    | GNOME 51 (Fedora 45) | logical (default) | 150 % | 5/3 | — |
+    | GNOME 49 (EL10) | physical (default) | 200 % | 200 % | logical with fractional scaling on: 150 %, 5/3; first pointer motion after a change lands at an edge |
+    | GNOME 48 (Debian 13) | logical (default) | 150 % | 175 % | Mutter resets the scale; the agent sets it again |
+    | GNOME 40 (EL9) | physical (default) | 200 % | 200 % | with fractional scaling on: 150 %, 175 % |
+    | Plasma 6.8 (Fedora) | — | 150 % | 162.5 % | — |
+    | Plasma 6.7 (EL10) | — | 150 % | 162.5 % | — |
+    | Plasma 6.3 (Debian) | — | 150 % | 162.5 % | KWin closes the stream; the agent opens a new one; no resizing |
   - Found on a real AlmaLinux server, fixed in 0.1.2:
     - PipeWire not running: a user's systemd that was already running
       when the desktop was installed (logged in over SSH, or lingering)
@@ -590,8 +605,11 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     Debian 13; EL10 RPMs added to 0.1.0-2 later), v0.1.2 (Fedora 45,
     EL10, Debian 13), 2026-12-06; v0.1.3 (Fedora 45, EL10, EL9 without
     the client, Debian 13), 2026-12-07 (EL10 and Debian sessions last run
-    with 0.1.2); v0.1.4, v0.1.5 and v0.1.6 (same packages), 2026-12-08. Version numbers: a code change raises
-    the version (0.1.x for fixes), the release after the dash is only for
+    with 0.1.2); v0.1.4, v0.1.5 and v0.1.6 (same packages), 2026-12-08.
+    Sessions run with each release's own packages: 0.1.4 Fedora and EL9;
+    0.1.5 Fedora and EL10; 0.1.6 Fedora and Debian (the others built and
+    passed their tests). Version numbers: a code change raises the
+    version (0.1.x for fixes), the release after the dash is only for
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
 
