@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.1.4
+Version:        0.1.5
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -200,6 +200,11 @@ fi
 %endif
 
 %changelog
+* Tue Dec 08 2026 Entanglement developers - 0.1.5-1
+- GNOME with fractional scaling: GNOME Shell 49 (EL10) could crash when
+  the scale and size changed together; the scale is set to 1 first when
+  the new size does not fit the current scale.
+
 * Tue Dec 08 2026 Entanglement developers - 0.1.4-1
 - GNOME: when Mutter refuses a new scale because its state changed
   meanwhile, it is asked again (the session sometimes stayed at 100 %).

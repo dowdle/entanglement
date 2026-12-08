@@ -2,7 +2,7 @@
 
 # Entanglement User's Guide
 
-Version 0.1.4 · December 2026
+Version 0.1.5 · December 2026
 
 Entanglement is free software, licensed under the GNU General Public
 License, version 3 or later. Source code and packages:
@@ -114,13 +114,13 @@ There are three packages:
 **On Fedora:**
 
 ```
-sudo dnf install ./entanglement-server-0.1.4-1.fc45.x86_64.rpm
+sudo dnf install ./entanglement-server-0.1.5-1.fc45.x86_64.rpm
 ```
 
 **On Debian:**
 
 ```
-sudo apt install ./entanglement-server_0.1.4-1_amd64.deb
+sudo apt install ./entanglement-server_0.1.5-1_amd64.deb
 ```
 
 The package manager also installs what Entanglement needs, such as
@@ -148,8 +148,8 @@ starting screen size, the session limit, and more. See
 On the server, after the server package:
 
 ```
-sudo dnf install ./entanglement-web-0.1.4-1.fc45.x86_64.rpm     # Fedora
-sudo apt install ./entanglement-web_0.1.4-1_amd64.deb           # Debian
+sudo dnf install ./entanglement-web-0.1.5-1.fc45.x86_64.rpm     # Fedora
+sudo apt install ./entanglement-web_0.1.5-1_amd64.deb           # Debian
 ```
 
 Web access is **off until you turn it on**:
@@ -194,8 +194,8 @@ within 15 minutes, logins from that address are refused for a while.
 On each person's computer:
 
 ```
-sudo dnf install ./entanglement-client-0.1.4-1.fc45.x86_64.rpm   # Fedora
-sudo apt install ./entanglement-client_0.1.4-1_amd64.deb         # Debian
+sudo dnf install ./entanglement-client-0.1.5-1.fc45.x86_64.rpm   # Fedora
+sudo apt install ./entanglement-client_0.1.5-1_amd64.deb         # Debian
 ```
 
 **Entanglement** then appears among the computer's applications.
@@ -349,12 +349,12 @@ A few seconds later your desktop appears. The first connection starts it
   to 150 % or 167 % in its display settings shows the session's text and
   windows at that size too). **Session scale** in the login window
   chooses another. GNOME and Plasma round the scale to steps of their
-  own (Plasma to eighths: 167 % becomes 162.5 %). GNOME 40 (Enterprise
-  Linux 9) has only whole scales, so 150 % and 167 % become 200 %, unless
-  fractional scaling is turned on for the user (`gsettings set
+  own (Plasma to eighths: 167 % becomes 162.5 %). GNOME on Enterprise
+  Linux 9 and 10 has only whole scales, so 150 % and 167 % become 200 %,
+  unless fractional scaling is turned on for the user (`gsettings set
   org.gnome.mutter experimental-features "['scale-monitor-framebuffer']"`;
-  then 167 % becomes 175 %). The web page and other VNC viewers show the
-  session at 100 %.
+  then GNOME 40 makes 167 % into 175 %). The web page and other VNC
+  viewers show the session at 100 %.
 
 ### 6.3 The menu
 

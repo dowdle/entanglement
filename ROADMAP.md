@@ -535,6 +535,17 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
       150 % exact, 167 % becomes 175 % (no 5/3 in Mutter 40).
     - Checked by clicking GNOME's clock (the calendar opens) at 200 %
       (physical) and 150 % (logical) on EL9 and 150 % on Fedora (GNOME 51).
+  - Scale on EL10, 0.1.5 (2026-12-08): GNOME 49 on EL10 is also in the
+    physical layout (RHEL does not turn fractional scaling on, Fedora
+    does), so 0.1.4's pointer fix applied there too; whole scales, click
+    at 200 % right. Plasma 6.7: 125–200 % exact (167 % → 162.5 %).
+    With fractional scaling on, GNOME Shell 49.4 crashed (1 in 2) going
+    from 150 % to 167 %: segfault in `convert_ubyte_rgba_to_bgra` under
+    `meta_screen_cast_virtual_stream_src_record_to_buffer`. The monitor was
+    briefly 1600×1000 at 1.5 (not whole logical pixels) and Mutter drew a
+    frame larger than the stream's buffer. `unscale_for`: before a resize
+    to a size that is not whole at the current scale (logical layout),
+    the agent sets scale 1 first; 0 crashes in 6 runs after.
   - Found on a real AlmaLinux server, fixed in 0.1.2:
     - PipeWire not running: a user's systemd that was already running
       when the desktop was installed (logged in over SSH, or lingering)
@@ -568,7 +579,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     Debian 13; EL10 RPMs added to 0.1.0-2 later), v0.1.2 (Fedora 45,
     EL10, Debian 13), 2026-12-06; v0.1.3 (Fedora 45, EL10, EL9 without
     the client, Debian 13), 2026-12-07 (EL10 and Debian sessions last run
-    with 0.1.2); v0.1.4 (same packages), 2026-12-08. Version numbers: a code change raises
+    with 0.1.2); v0.1.4 and v0.1.5 (same packages), 2026-12-08. Version numbers: a code change raises
     the version (0.1.x for fixes), the release after the dash is only for
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
@@ -582,7 +593,10 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   scale and the agent exits (tolerate the close while reconfiguring);
   Plasma 6.3's kscreen-doctor has no custom modes, so its sessions cannot
   follow the window's size.
-- The session scale is untested on EL10.
+- GNOME 49 (EL10) with fractional scaling: the first pointer motion
+  after a scale change lands at x = 0 or y = 0; the next one is right
+  (Mutter, also on a fresh session). Not worked around: a priming motion
+  could hit the top-left hot corner.
 
 ## Known limits
 
