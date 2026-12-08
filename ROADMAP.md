@@ -583,6 +583,19 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   - User's Guide §4 (2026-12-08): install commands for Enterprise Linux
     10 and 9 (EPEL for web access and Plasma; no client on EL9) beside
     Fedora and Debian; the PDF in the v0.1.6 release replaced with it.
+  - Web access on EL9 with 0.1.6 (2026-12-08): `webvnc.py` (login,
+    wrong password refused), then a real browser: Chromium from EPEL,
+    headless in the VM (`--headless=new --remote-debugging-port=9222
+    --ignore-certificate-errors`), driven with `cdp.py`. Login starts
+    GNOME sized to the window (1280×757); typing through the page (€
+    too); clipboard both ways (`rfb.clipboardPasteFrom`, the `clipboard`
+    event); Opus sound (~50 packets/s, the tone's level); Disconnect keeps
+    the session and logging in again comes back to it; Log Out ends it
+    (headless: `window.confirm` replaced first, as the question blocks
+    CDP); choosing KDE Plasma shows the Plasma 5 refusal as an error. No
+    SELinux denials. firewalld allows only ssh and cockpit by default
+    (8443 closed, as the guide says). Not done: the page still offers
+    KDE Plasma on EL9.
   - Session scale now, by desktop (all tested 2026-12-08 at 100, 125,
     150, 167 and 200 %, sizes exact, pointer checked by clicking the
     clock; every desktop with 0.1.6):
