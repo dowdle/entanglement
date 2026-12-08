@@ -138,7 +138,15 @@ fn run(
             }
         })
         .process(|stream, st| {
-            let Some(mut buffer) = stream.dequeue_buffer() else { return };
+            let Some(mut buffer) = stream.dequeue_buffer() else {
+                if crate::trace() {
+                    eprintln!("capture: no buffer to take");
+                }
+                return;
+            };
+            if crate::trace() {
+                eprintln!("capture: a buffer");
+            }
             if let Some(c) = buffer.find_meta::<spa::buffer::meta::MetaCursor>()
                 && c.id() != 0
             {
@@ -150,7 +158,12 @@ fn run(
                 st.frames.move_pointer(p.x, p.y, shape);
             }
             let datas = buffer.datas_mut();
-            let Some(d) = datas.first_mut() else { return };
+            let Some(d) = datas.first_mut() else {
+                if crate::trace() {
+                    eprintln!("capture: a buffer with no data");
+                }
+                return;
+            };
             let (w, h) = (st.format.size().width as usize, st.format.size().height as usize);
             let chunk = d.chunk();
             let (size, offset, stride) = (chunk.size() as usize, chunk.offset() as usize, chunk.stride() as usize);
@@ -158,11 +171,22 @@ fn run(
             // (Mutter), or one marked corrupted whose pixels are an older
             // picture (KWin).
             if size == 0 || w == 0 || h == 0 || chunk.flags().contains(spa::buffer::ChunkFlags::CORRUPTED) {
+                if crate::trace() {
+                    eprintln!("capture: skipped a buffer: size {size}, {w}×{h}, flags {:?}, type {:?}", chunk.flags(), d.type_());
+                }
                 return;
             }
             let stride = if stride == 0 { w * 4 } else { stride };
-            let Some(bytes) = d.data() else { return };
+            let Some(bytes) = d.data() else {
+                if crate::trace() {
+                    eprintln!("capture: skipped a buffer that is not mapped (type {:?})", d.type_());
+                }
+                return;
+            };
             if offset + stride * (h - 1) + w * 4 > bytes.len() {
+                if crate::trace() {
+                    eprintln!("capture: skipped a buffer smaller than its picture ({} bytes)", bytes.len());
+                }
                 return;
             }
             let (w, h) = match *st.crop.lock().unwrap() {

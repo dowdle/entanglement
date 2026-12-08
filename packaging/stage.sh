@@ -4,6 +4,9 @@
 #
 #   packaging/stage.sh DESTDIR [fedora|debian]
 #
+# NO_CLIENT=1 leaves the client out (where it is not built: Enterprise
+# Linux 9).
+#
 # The second argument picks the PAM file (Fedora's includes system-auth,
 # Debian's the common-* files); Debian also gets a udev rule opening the
 # GPU's render nodes to remote sessions, as newer systemd does.
@@ -47,6 +50,7 @@ install -d -m 755 "$D/usr/share/entanglement/web"
 install -m 644 web/assets/* "$D/usr/share/entanglement/web/"
 
 # Client
+[ "${NO_CLIENT:-}" = 1 ] && exit 0
 install -D -m 755 "$T/entanglement" "$D/usr/bin/entanglement"
 install -D -m 644 data/io.github.dowdle.Entanglement.desktop "$D/usr/share/applications/io.github.dowdle.Entanglement.desktop"
 install -D -m 644 data/icons/io.github.dowdle.Entanglement.svg "$D/usr/share/icons/hicolor/scalable/apps/io.github.dowdle.Entanglement.svg"

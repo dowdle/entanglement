@@ -7,7 +7,7 @@ up the same session later from anywhere.
 
 Inspired by how ThinLinc works, but Wayland-native and fully open source.
 
-**Status: early (0.1.2), being tested.** Log in over SSH with the Linux
+**Status: early (0.1.3), being tested.** Log in over SSH with the Linux
 client, any VNC viewer or a web browser, get your own headless GNOME or KDE
 Plasma session, disconnect, come back to it later. Sound and microphone,
 copy and paste, a shared folder and H.264 for moving pictures work; RPM
@@ -121,6 +121,12 @@ encodes video). To undo it: `ln -s /dev/null
 KDE Plasma before 6.8 (6.3, in Debian 13) needs a GPU with 3D acceleration
 on the server: without one, KWin crashes when the screen is cast. Use GNOME
 there, or a newer Plasma.
+
+Enterprise Linux 10 gets all three packages. Enterprise Linux 9 gets only
+the server and web access: the client needs GTK 4.16 and libadwaita 1.5
+(EL9 has 4.12 and 1.4). There only GNOME (40) works: KWin 5.27 casts no
+picture of a screen with no display, so the server refuses Plasma 5
+sessions with a message saying so.
 
 ## Administration
 

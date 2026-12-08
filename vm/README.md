@@ -130,3 +130,18 @@ also in the libvirt user session, for the .deb packages and older desktops.
 - Snapshot **clean-desktops**: updated, desktops and test users, no
   Entanglement. The EL10 RPMs are built in the `el10build` container in
   the Fedora VM (see the roadmap).
+
+## Enterprise Linux 9 test VM (entanglement-el9)
+
+AlmaLinux 9.9 GenericCloud (AlmaLinux-9-GenericCloud-9.9-20261130.x86_64.qcow2,
+CHECKSUM signed by the AlmaLinux 9 key BF18 AC28 7617 8908 D6E7 1267 D36C
+B86C B86B 3716), in `vm/el9/` (not in git), set up like the EL10 one: same
+seed, 40 GB overlay disk, virgl, SSH on port 2225 (`vm/el9/ssh.sh`,
+`vm/el9/sync.sh`). EPEL and CRB on; "Server with GUI" (GNOME 40) and "KDE
+Plasma Workspaces" (Plasma 5.27, EPEL); multi-user.target; users alice
+(1001) and bob (1002) as on the other VMs. Snapshot `clean-desktops` has
+no Entanglement.
+
+EL9 still has Xvfb and TigerVNC, so `view-test.sh` works there. There is no
+`magick` (ImageMagick 6): the VM has a `/usr/local/bin/magick` shim to
+`convert` for `rawvnc.py`. GNOME 40 has gedit, not GNOME Text Editor.

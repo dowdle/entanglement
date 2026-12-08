@@ -2,8 +2,22 @@
 # tarball and a tarball of the Rust crates it uses (cargo vendor):
 # packaging/build-rpm.sh makes both and runs rpmbuild.
 
+# The client needs GTK 4.16 and libadwaita 1.5 (and its Rust bindings
+# Pango 1.50): Enterprise Linux 9 has older ones, so there only the server
+# and web access are built (rpmbuild --with client to try anyway).
+%if 0%{?rhel} && 0%{?rhel} < 10
+%bcond_with client
+%else
+%bcond_without client
+%endif
+%if %{with client}
+%global cargo_packages %{nil}
+%else
+%global cargo_packages -p entanglement-server -p entanglement-agent -p entanglement-web
+%endif
+
 Name:           entanglement
-Version:        0.1.2
+Version:        0.1.3
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -22,8 +36,10 @@ BuildRequires:  pkgconfig(gstreamer-1.0)
 BuildRequires:  pkgconfig(gstreamer-app-1.0)
 BuildRequires:  pkgconfig(gstreamer-video-1.0)
 BuildRequires:  pkgconfig(opus)
+%if %{with client}
 BuildRequires:  pkgconfig(gtk4) >= 4.16
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.5
+%endif
 BuildRequires:  systemd-rpm-macros
 BuildRequires:  selinux-policy-devel
 BuildRequires:  bzip2
@@ -35,7 +51,12 @@ web browser. Sessions go on when the viewer disconnects.
 
 %package server
 Summary:        Entanglement server: desktop sessions for users who connect over SSH
+%if 0%{?rhel} && 0%{?rhel} < 10
+# Plasma 5 (EL9) cannot be shared: GNOME only.
+Requires:       gnome-shell
+%else
 Requires:       (gnome-shell or plasma-workspace)
+%endif
 Requires:       pipewire
 Requires:       polkit
 Requires:       hicolor-icon-theme
@@ -63,6 +84,7 @@ A web server (HTTPS, port 8443) through which users log in with their
 password and use their Entanglement session in a browser, with sound and
 the microphone. Off until enabled: systemctl enable --now entanglement-web
 
+%if %{with client}
 %package client
 Summary:        Entanglement client: your desktop on an Entanglement server
 Requires:       openssh-clients
@@ -77,6 +99,7 @@ Recommends:     gstreamer1-plugin-openh264
 Connects to your desktop session on an Entanglement server over SSH, with
 sound, the microphone, copy and paste, and folder sharing. (Folder sharing
 uses OpenSSH's sftp-server, which Fedora has in openssh-server.)
+%endif
 
 %prep
 %autosetup -p1
@@ -92,18 +115,18 @@ CFG
 
 %build
 export RUSTFLAGS="%{build_rustflags}"
-cargo build --release --frozen --offline
+cargo build --release --frozen --offline %{cargo_packages}
 # The SELinux module: entanglement-session labelled as a display manager.
 make -C data/selinux -f %{_datadir}/selinux/devel/Makefile entanglement.pp
 bzip2 -9 data/selinux/entanglement.pp
 
 %install
-packaging/stage.sh %{buildroot} fedora
+%{!?with_client:NO_CLIENT=1} packaging/stage.sh %{buildroot} fedora
 install -D -m 644 data/selinux/entanglement.pp.bz2 %{buildroot}%{_datadir}/selinux/packages/targeted/entanglement.pp.bz2
 
 %check
 export RUSTFLAGS="%{build_rustflags}"
-cargo test --release --frozen --offline
+cargo test --release --frozen --offline %{cargo_packages}
 
 %pre server
 %selinux_relabel_pre -s targeted
@@ -166,6 +189,7 @@ fi
 %{_unitdir}/entanglement-web.service
 %{_datadir}/entanglement/
 
+%if %{with client}
 %files client
 %license LICENSE
 %{_bindir}/entanglement
@@ -173,8 +197,19 @@ fi
 %{_datadir}/icons/hicolor/scalable/apps/io.github.dowdle.Entanglement.svg
 %{_metainfodir}/io.github.dowdle.Entanglement.metainfo.xml
 %{_mandir}/man1/entanglement.1*
+%endif
 
 %changelog
+* Mon Dec 07 2026 Entanglement developers - 0.1.3-1
+- Enterprise Linux 9: server and web access packages (the client needs
+  newer GTK and libadwaita than EL9 has, so it is not built there).
+- GNOME 40 (EL9): GNOME Shell is started headless, which it does not do
+  by itself in a session with no seat.
+- KDE Plasma 5 sessions are refused with a clear message: KWin 5 sends no
+  picture of a screen with no display.
+- Typing € works with older libxkbcommon (1.0, as on EL9), which named
+  it with the deprecated Euro key symbol.
+
 * Sun Dec 06 2026 Entanglement developers - 0.1.2-1
 - Troubleshooting report: asks firewalld only when it runs; counts
   password guessing in the SSH log by address instead of listing it;

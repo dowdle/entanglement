@@ -518,6 +518,13 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
 
+- **0.1.3 (2026-12-07):** Enterprise Linux 9 (AlmaLinux 9.9 test VM
+  `entanglement-el9`): server and web access only (the client needs GTK
+  4.16 / libadwaita 1.5 / Pango 1.50), GNOME 40 only. GNOME 40 needed
+  `gnome-shell --headless`. KWin 5.27 sends no frames for a `--virtual`
+  output (only DRM and nested backends emit `outputChange`), so Plasma 5
+  sessions are refused with a clear message. € typed with libxkbcommon 1.0.
+
 ## Open issues
 
 - Debian 13 (GNOME 48, Plasma 6.3), known since 0.1.0-2: GNOME 48

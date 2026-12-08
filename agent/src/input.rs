@@ -142,7 +142,13 @@ pub fn classic_keysym(keysym: u32) -> u32 {
     if keysym & 0xff00_0000 != 0x0100_0000 {
         return keysym;
     }
-    let classic = xkbcommon::xkb::utf32_to_keysym(keysym & 0x00ff_ffff).raw();
+    let code_point = keysym & 0x00ff_ffff;
+    // Older libxkbcommon (1.0, on Enterprise Linux 9) answers the
+    // deprecated Euro 0x13a4 for €, which layouts do not use.
+    if code_point == 0x20ac {
+        return 0x20ac;
+    }
+    let classic = xkbcommon::xkb::utf32_to_keysym(code_point).raw();
     if classic == 0 { keysym } else { classic }
 }
 

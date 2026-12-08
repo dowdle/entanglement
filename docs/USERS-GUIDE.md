@@ -2,7 +2,7 @@
 
 # Entanglement User's Guide
 
-Version 0.1.2 · December 2026
+Version 0.1.3 · December 2026
 
 Entanglement is free software, licensed under the GNU General Public
 License, version 3 or later. Source code and packages:
@@ -78,7 +78,10 @@ way to log in to Linux computers remotely.
 **The server**
 
 - A Linux computer with **GNOME** or **KDE Plasma 6** installed. Packages
-  are available for **Fedora 45** and **Debian 13**.
+  are available for **Fedora 45**, **Enterprise Linux 10 and 9** (RHEL,
+  AlmaLinux, Rocky Linux) and **Debian 13**. Enterprise Linux 9 gets the
+  server and web access only, and only **GNOME** works there: its Plasma
+  5.27 cannot share a screen.
 - An **SSH server** (OpenSSH) that the users can log in to.
 - Enough memory for the desktops: plan on roughly 1 GB per GNOME or
   Plasma session, more for heavy applications such as web browsers.
@@ -88,8 +91,8 @@ way to log in to Linux computers remotely.
 **Each person's computer**
 
 - For the **client**: Linux with GTK 4.16 and libadwaita 1.5 or newer
-  (Fedora 41 or newer, Debian 13 or newer). Packages are available for
-  Fedora 45 and Debian 13.
+  (Fedora 41 or newer, Enterprise Linux 10, Debian 13 or newer). Packages
+  are available for Fedora 45, Enterprise Linux 10 and Debian 13.
 - For **web access**: any current browser (Firefox, Chrome, Edge, Safari),
   on any operating system.
 
@@ -111,13 +114,13 @@ There are three packages:
 **On Fedora:**
 
 ```
-sudo dnf install ./entanglement-server-0.1.2-1.fc45.x86_64.rpm
+sudo dnf install ./entanglement-server-0.1.3-1.fc45.x86_64.rpm
 ```
 
 **On Debian:**
 
 ```
-sudo apt install ./entanglement-server_0.1.2-1_amd64.deb
+sudo apt install ./entanglement-server_0.1.3-1_amd64.deb
 ```
 
 The package manager also installs what Entanglement needs, such as
@@ -145,8 +148,8 @@ starting screen size, the session limit, and more. See
 On the server, after the server package:
 
 ```
-sudo dnf install ./entanglement-web-0.1.2-1.fc45.x86_64.rpm     # Fedora
-sudo apt install ./entanglement-web_0.1.2-1_amd64.deb           # Debian
+sudo dnf install ./entanglement-web-0.1.3-1.fc45.x86_64.rpm     # Fedora
+sudo apt install ./entanglement-web_0.1.3-1_amd64.deb           # Debian
 ```
 
 Web access is **off until you turn it on**:
@@ -191,8 +194,8 @@ within 15 minutes, logins from that address are refused for a while.
 On each person's computer:
 
 ```
-sudo dnf install ./entanglement-client-0.1.2-1.fc45.x86_64.rpm   # Fedora
-sudo apt install ./entanglement-client_0.1.2-1_amd64.deb         # Debian
+sudo dnf install ./entanglement-client-0.1.3-1.fc45.x86_64.rpm   # Fedora
+sudo apt install ./entanglement-client_0.1.3-1_amd64.deb         # Debian
 ```
 
 **Entanglement** then appears among the computer's applications.
@@ -656,6 +659,7 @@ people connect with.
 | The browser cannot reach the page | Is web access on (`systemctl status entanglement-web`) and is port 8443 open in the server's firewall? |
 | Web login fails, but SSH works | The SSH server must accept passwords from `localhost` (section 4.2). See `journalctl -u entanglement-web`. |
 | The browser warns about the certificate | Expected with the self-signed certificate; configure a real one (section 4.2). |
+| "KDE Plasma 5 cannot be shared" | Plasma 5 (Enterprise Linux 9 has 5.27) sends no picture of a screen with no display; use GNOME there. |
 | KDE Plasma sessions fail on Debian 13 | Plasma 6.3 needs a graphics card with 3D acceleration on the server; use GNOME there. |
 | No sound in the client | The client plays sound with `pw-cat` (package `pipewire-utils` on Fedora, `pipewire-bin` on Debian). Check **Play Sound** in the menu. |
 | Typed characters come out wrong | With the client, the layout follows yours (GTK 4.18 or newer). With other viewers, set the session's keyboard layout to match your keyboard. |

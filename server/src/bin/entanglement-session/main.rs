@@ -64,8 +64,21 @@ exec /usr/bin/startplasma-wayland"#;
 /// drop-in in the runtime folder, as for Plasma (GNOME 49 and newer start
 /// `org.gnome.Shell@MODE.service` with `--mode`), and GNOME_SHELL_SESSION_MODE
 /// (older ones, whose shell unit gives no mode). Without the mode file
-/// (installed by the package), the normal mode. Runs as the user.
-const GNOME: &str = r#"if [ -f /usr/share/gnome-shell/modes/entanglement.json ]; then
+/// (installed by the package), the normal mode. GNOME 40 and older (as on
+/// Enterprise Linux 9) do not run headless by themselves in a session with
+/// no seat ("Could not get seat for session"): their
+/// `org.gnome.Shell@wayland.service` gets `--headless` the same way. Runs
+/// as the user.
+const GNOME: &str = r#"v=$(gnome-shell --version 2>/dev/null | sed -n 's/^[^0-9]*\([0-9][0-9]*\).*/\1/p')
+if [ "${v:-99}" -le 40 ]; then
+    m=
+    [ -f /usr/share/gnome-shell/modes/entanglement.json ] && m=--mode=entanglement
+    d="$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@wayland.service.d"
+    mkdir -p "$d" &&
+    printf '[Service]\nExecStart=\nExecStart=/usr/bin/gnome-shell --headless %s\n' "$m" > "$d/entanglement.conf" &&
+    systemctl --user daemon-reload
+fi
+if [ -f /usr/share/gnome-shell/modes/entanglement.json ]; then
     d="$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@user.service.d"
     mkdir -p "$d" &&
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/gnome-shell --mode=entanglement\n' > "$d/entanglement.conf" &&
@@ -75,7 +88,8 @@ const GNOME: &str = r#"if [ -f /usr/share/gnome-shell/modes/entanglement.json ];
 fi
 exec /usr/bin/gnome-session"#;
 
-const GNOME_UNDO: &str = r#"rm -f "$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@user.service.d/entanglement.conf"
+const GNOME_UNDO: &str = r#"rm -f "$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@user.service.d/entanglement.conf" \
+    "$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@wayland.service.d/entanglement.conf"
 systemctl --user unset-environment GNOME_SHELL_SESSION_MODE
 exec systemctl --user daemon-reload"#;
 
@@ -129,6 +143,17 @@ fn main() {
     }
 }
 
+/// Plasma's major version (5 for Plasma 5), from its Wayland session file
+/// (`X-KDE-PluginInfo-Version=5.27.12`); None when it cannot be told.
+fn plasma_major() -> Option<u32> {
+    major_version(&fs::read_to_string("/usr/share/wayland-sessions/plasma.desktop").ok()?)
+}
+
+fn major_version(desktop_file: &str) -> Option<u32> {
+    let v = desktop_file.lines().find_map(|l| l.trim().strip_prefix("X-KDE-PluginInfo-Version="))?;
+    v.trim().split('.').next()?.parse().ok()
+}
+
 fn run(name: &str) -> Result<()> {
     let cfg = Config::load();
     let user = User::by_name(name)?;
@@ -138,6 +163,14 @@ fn run(name: &str) -> Result<()> {
     let request = read_user_file(&Request::file(&user.runtime_dir()), user.uid).map(|t| Request::parse(&t)).unwrap_or_default();
     let desktop = request.desktop.unwrap_or(cfg.desktop);
     let (width, height) = request.size.unwrap_or(cfg.size);
+    if desktop == Desktop::Plasma
+        && let Some(v) = plasma_major()
+        && v < 6
+    {
+        bail!(
+            "KDE Plasma {v} cannot be shared (its KWin sends no picture of a screen with no display); Entanglement needs Plasma 6 or GNOME"
+        );
+    }
 
     // SIGTERM (systemctl stop) is handled in the main loop; block it from
     // now on so it cannot interrupt the start.
@@ -468,4 +501,16 @@ fn disconnected_too_long(user: &User, minutes: u64) -> bool {
     let viewers: u64 = k.get("viewers").and_then(|v| v.parse().ok()).unwrap_or(1);
     let since: u64 = k.get("since").and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
     viewers == 0 && now().saturating_sub(since) >= minutes * 60
+}
+
+#[cfg(test)]
+mod tests {
+    use super::major_version;
+
+    #[test]
+    fn plasma_versions() {
+        assert_eq!(major_version("[Desktop Entry]\nExec=x\nX-KDE-PluginInfo-Version=5.27.12\n"), Some(5));
+        assert_eq!(major_version("X-KDE-PluginInfo-Version=6.5.3"), Some(6));
+        assert_eq!(major_version("[Desktop Entry]\n"), None);
+    }
 }
