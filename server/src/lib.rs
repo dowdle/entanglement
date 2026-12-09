@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+pub mod records;
 pub mod systems;
 
 pub const CONFIG_FILE: &str = "/etc/entanglement/entanglement.conf";
@@ -113,6 +114,10 @@ pub struct Config {
     pub clipboard: String,
     /// Client computers may share folders with sessions.
     pub folder_sharing: bool,
+    /// Keep connection records ([`records`]); off unless turned on.
+    pub connection_records: bool,
+    /// Delete them after this many days (0: keep them until deleted).
+    pub connection_records_days: u64,
 }
 
 impl Default for Config {
@@ -129,6 +134,8 @@ impl Default for Config {
             ssh_port: 22,
             clipboard: "both".into(),
             folder_sharing: true,
+            connection_records: false,
+            connection_records_days: 90,
         }
     }
 }
@@ -157,6 +164,12 @@ impl Config {
                     c.clipboard = v;
                 }
                 "folder_sharing" => c.folder_sharing = parse_bool(&v).with_context(|| format!("folder_sharing = {v}: use yes or no"))?,
+                "connection_records" => {
+                    c.connection_records = parse_bool(&v).with_context(|| format!("connection_records = {v}: use yes or no"))?
+                }
+                "connection_records_days" => {
+                    c.connection_records_days = v.parse().with_context(|| format!("connection_records_days = {v}: a number of days"))?
+                }
                 _ => bail!("unknown setting {k:?}"),
             }
         }
@@ -432,6 +445,11 @@ mod tests {
         let w = Config::parse("web_port = 443\nweb_certificate = /etc/pki/e.pem\nssh_port = 2222").unwrap();
         assert_eq!((w.web_port, w.ssh_port, w.web_certificate.as_deref()), (443, 2222, Some(Path::new("/etc/pki/e.pem"))));
         assert!(Config::parse("web_port = 70000").is_err());
+        let d = Config::default();
+        assert_eq!((d.connection_records, d.connection_records_days), (false, 90));
+        let r = Config::parse("connection_records = yes\nconnection_records_days = 0").unwrap();
+        assert_eq!((r.connection_records, r.connection_records_days), (true, 0));
+        assert!(Config::parse("connection_records = maybe").is_err());
         assert_eq!(Config::parse("").unwrap(), Config::default());
         assert!(Config::parse("max_session = 3").is_err());
         let p = Config::parse("clipboard = To-Session\nfolder_sharing = no").unwrap();

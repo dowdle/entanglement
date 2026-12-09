@@ -599,7 +599,8 @@ the session; full screen helps with some of them.
 ### 8.1 The `entanglement-admin` command
 
 `entanglement-admin` lists the sessions, ends them, checks the
-settings and writes troubleshooting reports. Anyone can list sessions; ending other people's sessions and
+settings, writes troubleshooting reports, and (when connection records
+are on) shows how the server was used (`history`, `usage`: see 8.5). Anyone can list sessions; ending other people's sessions and
 seeing who is connected require root (use `sudo`).
 
 **Listing sessions:**
@@ -651,6 +652,8 @@ web_key = (self-signed)
 ssh_port = 22
 clipboard = both
 folder_sharing = yes
+connection_records = no
+connection_records_days = 90
 ```
 
 If the settings file has a mistake, it says what and where, and exits
@@ -713,11 +716,89 @@ setting, restart web access (`sudo systemctl restart entanglement-web`).
 | `web_port` | `8443` | web access's port |
 | `web_certificate`, `web_key` | (none: self-signed) | web access's certificate and key, as PEM files |
 | `ssh_port` | `22` | the port of this server's SSH server, used by web logins |
+| `connection_records` | `no` | keep a record of each connection and session (see 8.5) |
+| `connection_records_days` | `90` | delete connection records after this many days (`0`: keep them until you delete them) |
 
 The server enforces `clipboard` and `folder_sharing`, whatever program
 people connect with.
 
-### 8.5 Good to know
+### 8.5 Connection records
+
+Entanglement can keep a record of how the server is used, for
+administrators: who connected, when and for how long, and from where.
+It is **off unless you turn it on**, because the records are personal
+data. Tell the people who use the server before you turn it on (they can
+read in 8.6 what is recorded). To turn it on, add this to
+`/etc/entanglement/entanglement.conf`:
+
+```
+connection_records = yes
+```
+
+It applies to connections made afterwards. Records are deleted after 90
+days (`connection_records_days`; `0` keeps them until you delete them).
+They are kept in `/var/lib/entanglement/connections.jsonl` (one JSON
+object per line, readable only by root).
+
+**Connections** in the last 30 days, oldest first:
+
+```
+$ sudo entanglement-admin history
+started           duration    user   viewer             from          desktop  session   size                ended by
+----------------  ----------  -----  -----------------  ------------  -------  --------  ------------------  ----------------------------------
+2026-12-08 09:02  3 h 12 min  alice  client 0.1.9       192.0.2.24    gnome    new       2560x1440 at 150 %  disconnected
+2026-12-08 13:40  45 min      alice  web (Firefox 140)  198.51.100.7  gnome    rejoined  1600x900            logged out (Log Out in the viewer)
+```
+
+`--sessions` lists the sessions instead (when each started and ended, and
+how). **Usage** adds them up:
+
+```
+$ sudo entanglement-admin usage --since 2026-11-01
+user   connections  total time   average     last
+-----  -----------  -----------  ----------  ----------------
+alice  41           62 h 10 min  1 h 31 min  2026-12-08 13:40
+bob    12           9 h 05 min   45 min      2026-12-07 16:02
+```
+
+`--by desktop` or `--by viewer` groups them differently; `--since` and
+`--until` take a day (`2026-11-01`) or a number of days ago (`7d`);
+`--user` shows one person's; `--format csv` or `--format json` is for
+spreadsheets and other tools (JSON has every field, such as the browser's
+screen size and time zone).
+
+A connection's end says how it ended: **disconnected** (the viewer closed
+or the network went away), **logged out (Log Out in the viewer)**,
+**logged out from the desktop**, **ended by the administrator or the
+system**, **nobody connected for N minutes** (the disconnected timeout),
+or an **error**.
+
+The records are as good as what the viewers say about themselves: a
+user could make up records about their own connections, but not about
+anyone else's.
+
+### 8.6 What the records contain
+
+When the administrator turns connection records on (8.5), the server
+keeps, for each connection:
+
+- your user name, when you connected and disconnected, and the address
+  you connected from;
+- the desktop, whether the connection started your session or rejoined
+  it, and the session's screen size and scale at the start and end;
+- how the connection ended;
+- with the Entanglement client: its version and your computer's system
+  (such as "Fedora Linux 45");
+- with a web browser: the browser and its version, the operating system,
+  the screen size and pixel ratio, the language and time zone, and
+  whether it can decode H.264 video and use a microphone.
+
+And for each session: when it started and ended, the desktop, and how it
+ended. Nothing you type, see or copy in the session is recorded. Records
+are deleted after 90 days unless the administrator chose otherwise. Ask
+your administrator whether they are on.
+
+### 8.7 Good to know
 
 - **One session per person.** GNOME and KDE Plasma do not allow the same
   person two desktop sessions at once, so a person has one desktop: GNOME
@@ -864,7 +945,7 @@ WebCodecs support.
 - **Separation between people:** each session runs as its own user, and
   its agent's socket lives in that user's private runtime directory.
 - **No administrator prompts** in remote sessions, thanks to the polkit
-  rules (section 8.5).
+  rules (section 8.7).
 - **Server-side policy:** clipboard and folder-sharing limits are
   enforced by the agent, not by the client, so they cannot be bypassed
   with another viewer.

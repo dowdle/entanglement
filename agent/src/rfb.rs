@@ -209,7 +209,7 @@ pub struct Server {
     pub frames: Arc<Frames>,
     pub input: Arc<dyn Input>,
     pub name: String,
-    pub viewers: Viewers,
+    pub viewers: Arc<Viewers>,
     /// Changes the screen size when a viewer asks; None: the size is fixed.
     pub resize: Option<Arc<dyn Resize>>,
     /// What the session's speakers play.
@@ -232,10 +232,12 @@ pub trait Resize: Send + Sync {
     }
 }
 
-/// How many viewers are connected and since when, and the screen's size,
-/// kept in a small file (`viewers = N`, `since = UNIX TIME`, `size = WxH`)
-/// so the session can be ended after nobody has been connected for a while
-/// and `entanglement-admin list` can show the size the screen has now.
+/// How many viewers are connected and since when, and the screen's size
+/// and scale, kept in a small file (`viewers = N`, `since = UNIX TIME`,
+/// `size = WxH`, `scale = PERCENT`) so the session can be ended after
+/// nobody has been connected for a while, `entanglement-admin list` can
+/// show the size the screen has now, and connection records (when on) can
+/// say what a connection used.
 pub struct Viewers {
     file: Option<std::path::PathBuf>,
     state: Mutex<ViewersState>,
@@ -247,6 +249,8 @@ struct ViewersState {
     /// When `count` last changed.
     since: u64,
     size: Option<(usize, usize)>,
+    /// The session's scale in percent, once a viewer set it.
+    scale: Option<u16>,
 }
 
 impl Viewers {
@@ -278,11 +282,24 @@ impl Viewers {
         }
     }
 
+    /// The scale a viewer set; written only when it changes.
+    pub fn set_scale(&self, scale: f64) {
+        let mut s = self.state.lock().unwrap();
+        let percent = Some((scale * 100.0).round() as u16);
+        if s.scale != percent {
+            s.scale = percent;
+            self.write(&s);
+        }
+    }
+
     fn write(&self, s: &ViewersState) {
         let Some(f) = &self.file else { return };
         let mut text = format!("viewers = {}\nsince = {}\n", s.count, s.since);
         if let Some((w, h)) = s.size {
             text += &format!("size = {w}x{h}\n");
+        }
+        if let Some(p) = s.scale {
+            text += &format!("scale = {p}\n");
         }
         let tmp = f.with_extension("new");
         if std::fs::write(&tmp, text).is_ok() {
@@ -441,6 +458,7 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> 
             layout: server.layout.clone(),
             writer: writer.clone(),
             viewer,
+            viewers: server.viewers.clone(),
         };
         std::thread::Builder::new().name("viewer-in".into()).spawn(move || {
             let mut vnc = VncInput::default();
@@ -506,6 +524,7 @@ struct ViewerContext {
     writer: Arc<Mutex<UnixStream>>,
     viewer: u64,
     shares: Arc<Shares>,
+    viewers: Arc<Viewers>,
 }
 
 fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, vnc: &mut VncInput) -> Result<()> {
@@ -644,10 +663,11 @@ fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerConte
                         let s = (u16::from_be_bytes([data[0], data[1]]) as f64 / 100.0).clamp(*SCALE_RANGE.start(), *SCALE_RANGE.end());
                         eprintln!("viewer asks for scale {s}");
                         viewer_scale = Some(s);
-                        if let Some(r) = resize
-                            && let Err(e) = r.set_scale(s)
-                        {
-                            eprintln!("cannot set the scale to {s}: {e:#}");
+                        if let Some(r) = resize {
+                            match r.set_scale(s) {
+                                Ok(()) => ctx.viewers.set_scale(s),
+                                Err(e) => eprintln!("cannot set the scale to {s}: {e:#}"),
+                            }
                         }
                     }
                     op => bail!("unknown Entanglement message {op} from the viewer"),
@@ -667,9 +687,11 @@ fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerConte
                 if valid
                     && viewer_scale.is_none()
                     && let Some(r) = resize
-                    && let Err(e) = r.set_scale(1.0)
                 {
-                    eprintln!("cannot set the scale to 1: {e:#}");
+                    match r.set_scale(1.0) {
+                        Ok(()) => ctx.viewers.set_scale(1.0),
+                        Err(e) => eprintln!("cannot set the scale to 1: {e:#}"),
+                    }
                 }
                 let result = match resize {
                     None => Err(1),
@@ -1217,7 +1239,7 @@ mod tests {
             frames: frames.clone(),
             input: log.clone(),
             name: "test".into(),
-            viewers: Viewers::none(),
+            viewers: Arc::new(Viewers::none()),
             resize: None,
             sound: Default::default(),
             clipboard: Default::default(),
@@ -1302,7 +1324,7 @@ mod tests {
             frames: frames.clone(),
             input: Arc::new(NoInput),
             name: "t".into(),
-            viewers: Viewers::none(),
+            viewers: Arc::new(Viewers::none()),
             resize: Some(Arc::new(Desk(frames.clone()))),
             sound: Default::default(),
             clipboard: Default::default(),
@@ -1366,7 +1388,7 @@ mod tests {
             frames,
             input: Arc::new(NoInput),
             name: "t".into(),
-            viewers: Viewers::none(),
+            viewers: Arc::new(Viewers::none()),
             resize: None,
             sound: Default::default(),
             clipboard: Default::default(),
@@ -1453,7 +1475,7 @@ mod tests {
             frames,
             input: Arc::new(NoInput),
             name: "t".into(),
-            viewers: Viewers::none(),
+            viewers: Arc::new(Viewers::none()),
             resize: None,
             sound: sound.clone(),
             clipboard: Default::default(),

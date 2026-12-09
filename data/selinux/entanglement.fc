@@ -1,1 +1,2 @@
 /usr/libexec/entanglement-session	--	gen_context(system_u:object_r:xdm_exec_t,s0)
+/var/lib/entanglement(/.*)?		gen_context(system_u:object_r:xdm_var_lib_t,s0)

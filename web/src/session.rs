@@ -212,6 +212,27 @@ async fn next_json<S: AsyncRead + AsyncWrite + Unpin>(ws: &mut Ws<S>) -> Result<
     Ok(None)
 }
 
+/// The start of the command a login runs: entanglement-connect, told
+/// what the browser said about itself and its address (for the server's
+/// connection records, when they are on; servers ignore what they do not
+/// know).
+fn remote_start(client: &Value, ip: IpAddr) -> Vec<String> {
+    let mut fields = vec![("viewer", "web".to_string())];
+    for k in ["browser", "os", "screen", "pixel_ratio", "language", "time_zone", "h264", "microphone"] {
+        if let Some(v) = client[k].as_str() {
+            fields.push((k, v.to_string()));
+        }
+    }
+    let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let ip = ip.to_canonical();
+    vec![
+        "env".into(),
+        format!("ENTANGLEMENT_CLIENT='{}'", entanglement_server::records::client_value(&fields)),
+        format!("ENTANGLEMENT_FROM={}", entanglement_server::records::clean(&ip.to_string())),
+        "entanglement-connect".into(),
+    ]
+}
+
 pub async fn login<S>(mut ws: Ws<S>, ip: IpAddr, ctx: Arc<Ctx>) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -235,7 +256,7 @@ where
     };
     tokio::time::sleep(delay).await;
 
-    let mut remote = vec!["entanglement-connect".to_string()];
+    let mut remote = remote_start(&m["client"], ip);
     let (w, h) = (m["width"].as_u64().unwrap_or(0), m["height"].as_u64().unwrap_or(0));
     if (320..=8192).contains(&w) && (200..=8192).contains(&h) {
         remote.extend(["--size".into(), format!("{w}x{h}")]);
@@ -411,6 +432,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_details_for_the_records() {
+        let c = json!({"browser": "Firefox 140", "os": "Linux", "screen": "1920x1080", "evil": "x", "language": "en-US'; rm -rf ~"});
+        let r = remote_start(&c, "::ffff:192.0.2.9".parse().unwrap());
+        assert_eq!(r[0], "env");
+        assert_eq!(r[1], "ENTANGLEMENT_CLIENT='viewer=web;browser=Firefox 140;os=Linux;screen=1920x1080;language=en-US rm -rf'");
+        assert_eq!(r[2], "ENTANGLEMENT_FROM=192.0.2.9");
+        assert_eq!(r[3], "entanglement-connect");
+    }
 
     #[test]
     fn user_names() {

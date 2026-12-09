@@ -22,13 +22,14 @@ use std::ffi::CString;
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use entanglement_server::{Config, Desktop, Record, Request, SESSIONS_DIR, User, now, parse_keys, read_user_file, uid_min};
+use entanglement_server::{Config, Desktop, Record, Request, SESSIONS_DIR, User, now, parse_keys, read_user_file, records, uid_min};
 
 const USAGE: &str = "Usage: entanglement-session USER
 
@@ -248,17 +249,27 @@ fn run(name: &str) -> Result<()> {
     let start_agent = || spawn_agent(&user, &env, &agent_cmd, &agent_args, &agent_error);
     let mut agent = Some(start_agent().context("could not start the agent")?);
     let mut failure: Option<String> = None;
+    // Connection notes and a logout request left from an earlier session.
+    let _ = fs::remove_dir_all(records::notes_dir(&user));
+    let _ = fs::remove_file(records::end_requested_file(&user));
     record.state = "running".into();
     record.write()?;
     eprintln!("session {} running", record.session);
 
     let mut ending: Option<Instant> = None;
+    // Why the session ends, for the connection records.
+    let mut why_end: Option<String> = None;
     let mut agent_starts: Vec<Instant> = vec![Instant::now()];
     let mut ticks = 0u64;
     loop {
         let sig = wait_signal(&signals, Duration::from_secs(1));
         if sig > 0 && ending.is_none() {
             eprintln!("asked to end the session (signal {sig})");
+            why_end = Some(if records::end_requested_file(&user).exists() {
+                "logged out (Log Out in the viewer)".into()
+            } else {
+                "ended by the administrator or the system".into()
+            });
             ending = Some(Instant::now());
             end_desktop(&user, &env, &desktop_proc);
         }
@@ -282,6 +293,7 @@ fn run(name: &str) -> Result<()> {
                     } else {
                         format!("the desktop started, but its screen cannot be shared: {why}")
                     });
+                    why_end = Some("error: the screen could not be shared".into());
                     ending = Some(Instant::now());
                     end_desktop(&user, &env, &desktop_proc);
                 } else {
@@ -300,8 +312,12 @@ fn run(name: &str) -> Result<()> {
             break;
         }
         ticks += 1;
+        if ticks.is_multiple_of(5) && ending.is_none() {
+            collect_notes(&user, &record, &cfg, None);
+        }
         if ticks.is_multiple_of(30) && ending.is_none() && cfg.disconnected_timeout > 0 && disconnected_too_long(&user, cfg.disconnected_timeout) {
             eprintln!("nobody connected for {}: ending the session", plural(cfg.disconnected_timeout as usize, "minute"));
+            why_end = Some(format!("nobody connected for {}", plural(cfg.disconnected_timeout as usize, "minute")));
             ending = Some(Instant::now());
             end_desktop(&user, &env, &desktop_proc);
         }
@@ -330,6 +346,24 @@ fn run(name: &str) -> Result<()> {
         let _ = a.kill();
         let _ = a.wait();
     }
+    // The agent is gone, so its connections end: wait a moment for their
+    // notes, then record them and the session.
+    let why = why_end.unwrap_or_else(|| "logged out from the desktop".into());
+    for _ in 0..30 {
+        if !open_notes(&user) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    collect_notes(&user, &record, &cfg, Some((now(), &why)));
+    if cfg.connection_records {
+        let r = records::session_record(&user.name, &record.session, desktop.name(), record.started, now(), &why);
+        if let Err(e) = records::append(&[r], cfg.connection_records_days) {
+            eprintln!("connection records: {e:#}");
+        }
+    }
+    let _ = fs::remove_dir_all(records::notes_dir(&user));
+    let _ = fs::remove_file(records::end_requested_file(&user));
     drop(pam);
     let _ = fs::remove_file(Record::path(&user.name));
     eprintln!("session ended");
@@ -338,6 +372,55 @@ fn run(name: &str) -> Result<()> {
         bail!("{f} (the administrator can see more with: journalctl -t entanglement-session)");
     }
     Ok(())
+}
+
+/// Whether a connection is still being written down (its
+/// entanglement-connect runs and has not finished its note).
+fn open_notes(user: &User) -> bool {
+    let Ok(entries) = fs::read_dir(records::notes_dir(user)) else { return false };
+    entries.flatten().any(|e| {
+        let n = read_user_file(&e.path(), user.uid).map(|t| records::Note::parse(&t)).unwrap_or_default();
+        n.ended == 0 && n.pid > 0 && Path::new(&format!("/proc/{}", n.pid)).exists()
+    })
+}
+
+/// Moves finished connection notes into the records. `end`: the session
+/// ends now (when, why), and every note goes, ended then if it was not.
+fn collect_notes(user: &User, record: &Record, cfg: &Config, end: Option<(u64, &str)>) {
+    let Ok(entries) = fs::read_dir(records::notes_dir(user)) else { return };
+    let mut out = Vec::new();
+    for e in entries.flatten() {
+        let path = e.path();
+        // Being written (NAME.new).
+        if path.extension().is_some() {
+            continue;
+        }
+        let Some(text) = read_user_file(&path, user.uid) else {
+            let _ = fs::remove_file(&path);
+            continue;
+        };
+        let note = records::Note::parse(&text);
+        let gone = note.pid == 0 || !Path::new(&format!("/proc/{}", note.pid)).exists();
+        let (when, why) = match (note.ended > 0, note.ended_by.as_str(), end) {
+            // The session's side closed it: the session ended, or (while
+            // it goes on) its agent stopped.
+            (true, "session", Some((_, why))) => (note.ended, why.to_string()),
+            (true, "session", None) => (note.ended, "error: the session's agent stopped".to_string()),
+            (true, by, _) => (note.ended, by.to_string()),
+            (false, _, Some((t, why))) => (t, why.to_string()),
+            (false, _, None) if gone => (now(), "disconnected (the connection was lost)".to_string()),
+            (false, _, None) => continue,
+        };
+        if cfg.connection_records {
+            let mut n = note.clone();
+            (n.ended, n.ended_by) = (when, why.clone());
+            out.push(n.record(&user.name, &record.session, when, &why));
+        }
+        let _ = fs::remove_file(&path);
+    }
+    if let Err(e) = records::append(&out, cfg.connection_records_days) {
+        eprintln!("connection records: {e:#}");
+    }
 }
 
 /// Starts the agent as the user; its messages go on to the journal, and

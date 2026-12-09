@@ -17,7 +17,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use entanglement_server::{Desktop, Record, Request, User, local_time, now, parse_size, unit_name};
+use entanglement_server::{Config, Desktop, Record, Request, User, local_time, now, parse_size, records, unit_name};
 
 const USAGE: &str = "\
 Usage: entanglement-connect [--desktop gnome|plasma] [--size WIDTHxHEIGHT]
@@ -96,17 +96,34 @@ fn run() -> Result<()> {
                 println!("You have no session on this server.");
                 return Ok(());
             }
+            // For the connection records: the user ended it, not the
+            // administrator.
+            let _ = fs::write(records::end_requested_file(&user), "");
             systemctl(&["stop", &unit]).context("could not end your session")?;
             println!("Your session has ended.");
             Ok(())
         }
         Mode::Connect | Mode::SocketPath => {
-            ensure_session(&user, &unit, &request)?;
+            let started = now();
+            let new_session = ensure_session(&user, &unit, &request)?;
             if let Mode::SocketPath = mode {
                 println!("{}", user.socket().display());
                 return Ok(());
             }
-            relay(UnixStream::connect(user.socket())?)
+            let sock = UnixStream::connect(user.socket())?;
+            let mut note = Config::load().connection_records.then(|| start_note(&user, started, new_session));
+            let ended = relay(sock);
+            if let Some(n) = note.as_mut() {
+                n.ended = now();
+                n.ended_by = match &ended {
+                    Ok(Ended::Viewer) => "disconnected".into(),
+                    Ok(Ended::Session) => "session".into(),
+                    Err(e) => format!("error: {e:#}"),
+                };
+                (n.size_end, n.scale_end) = records::size_and_scale(&user);
+                let _ = n.write(&user);
+            }
+            ended.map(|_| ())
         }
     }
 }
@@ -124,18 +141,19 @@ fn systemctl(args: &[&str]) -> Result<()> {
 }
 
 /// Starts the session if needed and waits until its agent accepts
-/// connections.
-fn ensure_session(user: &User, unit: &str, request: &Request) -> Result<()> {
+/// connections; true when this started it.
+fn ensure_session(user: &User, unit: &str, request: &Request) -> Result<bool> {
     if UnixStream::connect(user.socket()).is_ok() && active(unit) {
         if let Some(r) = Record::read(&user.name)
             && request.desktop.is_some_and(|d| d.name() != r.desktop)
         {
             eprintln!("Your {} session is already running; connecting to it.", r.desktop);
         }
-        return Ok(());
+        return Ok(false);
     }
     let started_at = now();
-    if !active(unit) {
+    let starting = !active(unit);
+    if starting {
         let dir = user.runtime_dir().join("entanglement");
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
         let file = Request::file(&user.runtime_dir());
@@ -154,7 +172,7 @@ fn ensure_session(user: &User, unit: &str, request: &Request) -> Result<()> {
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(120) {
         if UnixStream::connect(user.socket()).is_ok() {
-            return Ok(());
+            return Ok(starting);
         }
         if let Some(r) = Record::read(&user.name)
             && r.state == "error"
@@ -170,9 +188,46 @@ fn ensure_session(user: &User, unit: &str, request: &Request) -> Result<()> {
     bail!("your session did not start within two minutes (the administrator can see why with: journalctl -t entanglement-session)")
 }
 
+/// A connection's note for the records (written now; finished when it
+/// ends): where from, which viewer (ENTANGLEMENT_CLIENT), the desktop.
+fn start_note(user: &User, started: u64, new_session: bool) -> records::Note {
+    let ssh_from = std::env::var("SSH_CONNECTION").ok().and_then(|c| c.split_whitespace().next().map(String::from));
+    let local = |a: &str| a == "127.0.0.1" || a == "::1" || a == "::ffff:127.0.0.1";
+    // Web logins come from this computer and give the browser's address.
+    let from = match (ssh_from, std::env::var("ENTANGLEMENT_FROM")) {
+        (Some(a), Ok(web)) if local(&a) && !web.is_empty() => web,
+        (Some(a), _) => a,
+        (None, _) => "this computer".into(),
+    };
+    let (size_start, scale_start) = records::size_and_scale(user);
+    let note = records::Note {
+        pid: std::process::id(),
+        started,
+        from,
+        desktop: Record::read(&user.name).map(|r| r.desktop).unwrap_or_default(),
+        new_session,
+        size_start,
+        scale_start,
+        client: records::parse_client(&std::env::var("ENTANGLEMENT_CLIENT").unwrap_or_default()),
+        ..Default::default()
+    };
+    let _ = note.write(user);
+    note
+}
+
+/// Which side ended a connection.
+enum Ended {
+    /// The viewer closed it (or went away).
+    Viewer,
+    /// The session's agent closed it.
+    Session,
+}
+
 /// Copies between the agent and standard input/output until either side
 /// closes.
-fn relay(sock: UnixStream) -> Result<()> {
+fn relay(sock: UnixStream) -> Result<Ended> {
+    let viewer_closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let closed = viewer_closed.clone();
     let mut to_agent = sock.try_clone()?;
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
@@ -187,6 +242,7 @@ fn relay(sock: UnixStream) -> Result<()> {
                 }
             }
         }
+        closed.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = to_agent.shutdown(std::net::Shutdown::Both);
     });
     // Unbuffered standard output: screen updates go out as they come.
@@ -196,8 +252,13 @@ fn relay(sock: UnixStream) -> Result<()> {
     loop {
         match from_agent.read(&mut buf) {
             Ok(0) | Err(_) => break,
-            Ok(n) => stdout.write_all(&buf[..n])?,
+            // The viewer went away.
+            Ok(n) => {
+                if stdout.write_all(&buf[..n]).is_err() {
+                    return Ok(Ended::Viewer);
+                }
+            }
         }
     }
-    Ok(())
+    Ok(if viewer_closed.load(std::sync::atomic::Ordering::Relaxed) { Ended::Viewer } else { Ended::Session })
 }

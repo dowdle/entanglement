@@ -1,6 +1,6 @@
 .TH ENTANGLEMENT-ADMIN 8 2026-12 "Entanglement 0.1.8" "System Administration"
 .SH NAME
-entanglement-admin \- list and end Entanglement desktop sessions
+entanglement-admin \- list and end Entanglement desktop sessions, and report on their use
 .SH SYNOPSIS
 .B entanglement-admin
 .RB [ list ]
@@ -14,6 +14,15 @@ entanglement-admin \- list and end Entanglement desktop sessions
 .br
 .B entanglement-admin report
 .RI [ USER ...]
+.br
+.B entanglement-admin history
+.RB [ \-\-sessions ]
+.RI [ OPTIONS ]
+.br
+.B entanglement-admin usage
+.RB [ \-\-by
+.IR user | desktop | viewer ]
+.RI [ OPTIONS ]
 .SH DESCRIPTION
 .TP
 .B list
@@ -57,6 +66,57 @@ writes it). Run it as root to see everything: without root it sees less.
 It only reads, and takes up to a minute. It has no passwords, SSH keys
 or private keys, but has host names, user names and addresses: look it
 over before posting it in public.
+.TP
+.B history
+The connections recorded, newest last: when each started, how long it
+lasted, the user, the viewer (the Entanglement client and its version, a
+web browser, or another VNC viewer), the address it came from, the
+desktop, whether it started a new session or rejoined one, the session's
+size and scale when it ended, and how it ended (disconnected, logged out,
+ended by the administrator or the system, nobody connected for the
+timeout, or an error). With
+.BR \-\-sessions ,
+the sessions instead: when each started and ended, the desktop, and how it
+ended. JSON output has every field kept, such as the client computer's
+system or the browser's screen, language and time zone. Needs
+.B connection_records = yes
+(see
+.BR entanglement.conf (5))
+and root.
+.TP
+.B usage
+For each user (or desktop or viewer, with
+.BR \-\-by ):
+the connections, their total and average time, and the last one.
+.PP
+Options of
+.B history
+and
+.BR usage :
+.TP
+.BI \-\-since " WHEN"
+From the start of this day
+.RI ( YYYY\-MM\-DD )
+or this many days ago
+.RB ( 30d ).
+The default is 30 days ago.
+.TP
+.BI \-\-until " WHEN"
+Up to the end of this day (or this many days ago).
+.TP
+.BI \-\-user " USER"
+Only this user's.
+.TP
+.BI \-\-format " F"
+.B text
+(a table, the default),
+.B csv
+or
+.BR json .
+.SH FILES
+.TP
+.I /var/lib/entanglement/connections.jsonl
+The connection records: one JSON object per line, readable only by root.
 .SH EXIT STATUS
 0 on success, 1 if anything failed.
 .SH SEE ALSO

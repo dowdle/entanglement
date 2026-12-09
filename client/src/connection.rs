@@ -379,7 +379,9 @@ impl Connection {
         tx: async_channel::Sender<Event>,
     ) -> Result<Connection> {
         let askpass = AskpassServer::start(tx.clone())?;
-        let mut remote = vec!["entanglement-connect".to_string()];
+        // What this client is, for the server's connection records (when
+        // they are on). Servers older than 0.1.9 ignore it.
+        let mut remote = vec!["env".to_string(), format!("ENTANGLEMENT_CLIENT='{}'", client_description()), "entanglement-connect".to_string()];
         remote.extend(args.iter().cloned());
         let mut child = target.ssh(&remote, &askpass.path)?.spawn().context("cannot run ssh (is OpenSSH's client installed?)")?;
         let stdin = child.stdin.take().unwrap();
@@ -585,6 +587,17 @@ impl Drop for Connection {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// ENTANGLEMENT_CLIENT's value: this client's version and system (only
+/// harmless characters, so it can go in single quotes).
+fn client_description() -> String {
+    let os = std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).unwrap_or_default();
+    entanglement_server::records::client_value(&[
+        ("viewer", "client"),
+        ("version", env!("CARGO_PKG_VERSION")),
+        ("system", &entanglement_server::systems::pretty_name(&os)),
+    ])
 }
 
 const SERVER_INFO: [&str; 2] = ["entanglement-connect", "--server-info"];
@@ -844,6 +857,12 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_description_is_safe_to_quote() {
+        let d = client_description();
+        assert!(d.starts_with("viewer=client;version=") && !d.contains('\''));
+    }
 
     #[test]
     fn server_info_answers() {

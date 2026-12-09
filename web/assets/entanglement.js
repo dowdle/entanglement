@@ -79,6 +79,31 @@ async function showSupported() {
 $('show-supported').addEventListener('click', showSupported);
 $('close-supported').addEventListener('click', () => $('supported').close());
 
+// What the browser tells about itself, for the server's connection records
+// (kept only if the administrator turned them on).
+function aboutBrowser() {
+    const ua = navigator.userAgent;
+    const m = (re) => ua.match(re);
+    let browser = '';
+    let r;
+    if ((r = m(/Edg\/(\d+)/))) browser = `Edge ${r[1]}`;
+    else if ((r = m(/Firefox\/(\d+)/))) browser = `Firefox ${r[1]}`;
+    else if ((r = m(/(?:Chrome|Chromium)\/(\d+)/))) browser = `Chrome ${r[1]}`;
+    else if ((r = m(/Version\/(\d+)[.\d]* .*Safari/))) browser = `Safari ${r[1]}`;
+    const os = /Windows/.test(ua) ? 'Windows' : /iPhone|iPad/.test(ua) ? 'iOS' : /Mac OS X/.test(ua) ? 'macOS'
+        : /Android/.test(ua) ? 'Android' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : '';
+    return {
+        browser,
+        os,
+        screen: `${screen.width}x${screen.height}`,
+        pixel_ratio: String(Math.round(window.devicePixelRatio * 100) / 100),
+        language: navigator.language || '',
+        time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+        h264: h264 ? 'yes' : 'no',
+        microphone: navigator.mediaDevices?.getUserMedia ? 'yes' : 'no',
+    };
+}
+
 function status(text, error = false) {
     $('status').textContent = text;
     $('status').classList.toggle('error', error);
@@ -128,6 +153,7 @@ $('form').addEventListener('submit', (e) => {
             desktop: $('desktop').value,
             width: Math.round(window.innerWidth),
             height: Math.round(window.innerHeight),
+            client: aboutBrowser(),
         }));
         $('password').value = '';
     };

@@ -173,6 +173,7 @@ fi
 %config(noreplace) %{_sysconfdir}/pam.d/entanglement
 %dir %{_sysconfdir}/entanglement
 %config(noreplace) %{_sysconfdir}/entanglement/entanglement.conf
+%dir %attr(0700,root,root) %{_sharedstatedir}/entanglement
 %{_datadir}/polkit-1/rules.d/49-entanglement.rules
 %{_datadir}/applications/io.github.dowdle.Entanglement.Agent.desktop
 %{_datadir}/icons/hicolor/scalable/apps/io.github.dowdle.Entanglement.Agent.svg

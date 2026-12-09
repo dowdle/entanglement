@@ -6,13 +6,16 @@
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use entanglement_server::{CONFIG_FILE, Config, Desktop, Record, User, current_size, local_time, unit_name, viewers};
+use entanglement_server::{CONFIG_FILE, Config, Desktop, Record, User, current_size, local_time, now, records, unit_name, viewers};
+use serde_json::{Value, json};
 
 const USAGE: &str = "\
 Usage: entanglement-admin [list]
        entanglement-admin end USER... | end --all
        entanglement-admin config
        entanglement-admin report [USER...]
+       entanglement-admin history [--sessions] [OPTIONS]
+       entanglement-admin usage [--by user|desktop|viewer] [OPTIONS]
 
   list         the sessions on this server: who, which desktop, since when,
                and whether anyone is connected (run as root to see that)
@@ -25,7 +28,19 @@ Usage: entanglement-admin [list]
                the system, packages, settings, sessions and logs, and for
                each USER (by default those with a session and the one
                running sudo) their desktop, PipeWire and logs. Run it as
-               root (sudo) to see everything. It has no passwords or keys.";
+               root (sudo) to see everything. It has no passwords or keys.
+  history      the connections recorded (with --sessions: the sessions):
+               when, how long, who, which viewer, from where, which
+               desktop, and how each ended. Needs connection_records = yes
+               in the settings, and root.
+  usage        connections and time per user (or per desktop or viewer)
+
+Options of history and usage:
+  --since WHEN     from this day (YYYY-MM-DD) or this many days ago (30d);
+                   default: 30 days ago
+  --until WHEN     up to the end of this day (or this many days ago)
+  --user USER      only this user's
+  --format F       text (default), csv or json";
 
 /// The troubleshooting report's script (also built into the client).
 const REPORT: &str = include_str!("../../../data/report.sh");
@@ -71,6 +86,7 @@ fn run() -> Result<()> {
             }
             report(&args[1..])
         }
+        Some(cmd @ ("history" | "usage")) => records_report(cmd, &args[1..]),
         Some("-h" | "--help") => {
             println!("{USAGE}");
             Ok(())
@@ -156,6 +172,8 @@ fn config() -> Result<()> {
     println!("ssh_port = {}", c.ssh_port);
     println!("clipboard = {}", c.clipboard);
     println!("folder_sharing = {}", if c.folder_sharing { "yes" } else { "no" });
+    println!("connection_records = {}", if c.connection_records { "yes" } else { "no" });
+    println!("connection_records_days = {}", c.connection_records_days);
     Ok(())
 }
 
@@ -175,4 +193,272 @@ fn end(user: &str) -> Result<()> {
     }
     println!("Ended {user}'s session.");
     Ok(())
+}
+
+// ------------------------------------------------------------ connection records
+
+/// What `history` and `usage` show.
+#[derive(Debug, PartialEq)]
+struct Query {
+    since: u64,
+    until: u64,
+    user: Option<String>,
+    format: String,
+    sessions: bool,
+    by: String,
+}
+
+/// A day (`YYYY-MM-DD`, local midnight) or a number of days ago (`30d`);
+/// `end`: the end of that day instead of its start.
+fn parse_when(s: &str, today_now: u64, end: bool) -> Result<u64> {
+    if let Some(n) = s.strip_suffix('d').and_then(|n| n.parse::<u64>().ok()) {
+        return Ok(today_now.saturating_sub(n * 86400));
+    }
+    let parts: Vec<i32> = s.split('-').map(|p| p.parse().ok()).collect::<Option<_>>().context("a day is YYYY-MM-DD, or a number of days ago like 30d")?;
+    let [y, m, d] = parts[..] else { bail!("a day is YYYY-MM-DD, or a number of days ago like 30d") };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_isdst) = (y - 1900, m - 1, d, -1);
+    let t = unsafe { libc::mktime(&mut tm) };
+    if t < 0 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        bail!("{s} is not a day");
+    }
+    Ok(t as u64 + if end { 86400 } else { 0 })
+}
+
+fn parse_query(cmd: &str, args: &[String], today_now: u64) -> Result<Query> {
+    let mut q = Query { since: today_now.saturating_sub(30 * 86400), until: u64::MAX, user: None, format: "text".into(), sessions: false, by: "user".into() };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().with_context(|| format!("{name} needs a value"));
+        match a.as_str() {
+            "--since" => q.since = parse_when(&value("--since")?, today_now, false)?,
+            "--until" => q.until = parse_when(&value("--until")?, today_now, true)?,
+            "--user" => q.user = Some(value("--user")?),
+            "--format" => {
+                q.format = value("--format")?;
+                if !["text", "csv", "json"].contains(&q.format.as_str()) {
+                    bail!("--format is text, csv or json");
+                }
+            }
+            "--sessions" if cmd == "history" => q.sessions = true,
+            "--by" if cmd == "usage" => {
+                q.by = value("--by")?;
+                if !["user", "desktop", "viewer"].contains(&q.by.as_str()) {
+                    bail!("--by is user, desktop or viewer");
+                }
+            }
+            _ => bail!("unknown option {a}\n\n{USAGE}"),
+        }
+    }
+    Ok(q)
+}
+
+/// The records `q` asks for: connections (or sessions) that overlap its
+/// period, of its user.
+fn select<'a>(all: &'a [Value], q: &Query) -> Vec<&'a Value> {
+    let kind = if q.sessions { "session" } else { "connection" };
+    all.iter()
+        .filter(|r| r["type"] == kind)
+        .filter(|r| r["ended"].as_u64().unwrap_or(0) >= q.since && r["started"].as_u64().unwrap_or(0) < q.until)
+        .filter(|r| q.user.as_deref().is_none_or(|u| r["user"] == u))
+        .collect()
+}
+
+fn duration(seconds: u64) -> String {
+    match seconds {
+        s if s < 60 => format!("{s} s"),
+        s if s < 3600 => format!("{} min", s / 60),
+        s => format!("{} h {:02} min", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// How a connection's viewer is shown: "client 0.1.9", "web (Firefox 140)",
+/// "VNC viewer".
+fn viewer_text(r: &Value) -> String {
+    let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
+    match r["viewer"].as_str() {
+        Some("client") => format!("client {}", s("client_version")).trim().to_string(),
+        Some("web") if !s("client_browser").is_empty() => format!("web ({})", s("client_browser")),
+        Some("web") => "web".into(),
+        _ => "VNC viewer".into(),
+    }
+}
+
+/// `history` as rows: a header, then one row per record.
+fn history_rows(rows: &[&Value], sessions: bool) -> Vec<Vec<String>> {
+    let s = |r: &Value, k: &str| match &r[k] {
+        Value::String(v) => v.clone(),
+        Value::Null => String::new(),
+        v => v.to_string(),
+    };
+    let mut out = Vec::new();
+    if sessions {
+        out.push(["started", "duration", "user", "desktop", "ended by"].map(String::from).to_vec());
+        for r in rows {
+            out.push(vec![
+                local_time(r["started"].as_u64().unwrap_or(0)),
+                duration(r["seconds"].as_u64().unwrap_or(0)),
+                s(r, "user"),
+                s(r, "desktop"),
+                s(r, "ended_by"),
+            ]);
+        }
+    } else {
+        out.push(["started", "duration", "user", "viewer", "from", "desktop", "session", "size", "ended by"].map(String::from).to_vec());
+        for r in rows {
+            let size = match (s(r, "size_end"), s(r, "scale_end")) {
+                (sz, sc) if !sz.is_empty() && !sc.is_empty() => format!("{sz} at {sc} %"),
+                (sz, _) => sz,
+            };
+            out.push(vec![
+                local_time(r["started"].as_u64().unwrap_or(0)),
+                duration(r["seconds"].as_u64().unwrap_or(0)),
+                s(r, "user"),
+                viewer_text(r),
+                s(r, "from"),
+                s(r, "desktop"),
+                if r["new_session"] == true { "new".into() } else { "rejoined".into() },
+                size,
+                s(r, "ended_by"),
+            ]);
+        }
+    }
+    out
+}
+
+/// `usage`: per user, desktop or viewer: connections, total and average
+/// time, the last connection.
+fn usage_rows(rows: &[&Value], by: &str) -> Vec<Vec<String>> {
+    let mut groups: std::collections::BTreeMap<String, (u64, u64, u64)> = Default::default();
+    for r in rows {
+        let g = groups.entry(usage_key(r, by)).or_default();
+        g.0 += 1;
+        g.1 += r["seconds"].as_u64().unwrap_or(0);
+        g.2 = g.2.max(r["started"].as_u64().unwrap_or(0));
+    }
+    let mut out = vec![vec![by.to_string(), "connections".into(), "total time".into(), "average".into(), "last".into()]];
+    for (k, (n, total, last)) in groups {
+        out.push(vec![k, n.to_string(), duration(total), duration(total / n.max(1)), local_time(last)]);
+    }
+    out
+}
+
+fn print_rows(rows: &[Vec<String>], format: &str) {
+    match format {
+        "csv" => {
+            for r in rows {
+                let cells: Vec<String> =
+                    r.iter().map(|c| if c.contains([',', '"', '\n']) { format!("\"{}\"", c.replace('"', "\"\"")) } else { c.clone() }).collect();
+                println!("{}", cells.join(","));
+            }
+        }
+        _ => {
+            let widths: Vec<usize> = (0..rows[0].len()).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
+            for (n, r) in rows.iter().enumerate() {
+                let line: Vec<String> = r.iter().zip(&widths).map(|(c, w)| format!("{c:<w$}")).collect();
+                println!("{}", line.join("  ").trim_end());
+                if n == 0 {
+                    println!("{}", widths.iter().map(|w| "-".repeat(*w)).collect::<Vec<_>>().join("  "));
+                }
+            }
+        }
+    }
+}
+
+fn records_report(cmd: &str, args: &[String]) -> Result<()> {
+    let q = parse_query(cmd, args, now())?;
+    let cfg = Config::load();
+    let all = match records::read_log() {
+        Ok(a) => a,
+        Err(e) if unsafe { libc::geteuid() } != 0 => bail!("{e:#} (run it as root: sudo entanglement-admin {cmd})"),
+        Err(e) => return Err(e),
+    };
+    if all.is_empty() && !cfg.connection_records {
+        println!("Connection records are off. To keep them, set connection_records = yes in {CONFIG_FILE}");
+        println!("(see entanglement.conf(5); the User's Guide says what is recorded).");
+        return Ok(());
+    }
+    let rows = select(&all, &q);
+    if q.format == "json" {
+        let out: Value = if cmd == "usage" {
+            let table = usage_rows(&rows, &q.by);
+            json!(table[1..].iter().map(|r| json!({q.by.as_str(): r[0], "connections": r[1].parse::<u64>().unwrap_or(0),
+                "seconds": rows.iter().filter(|x| usage_key(x, &q.by) == r[0]).map(|x| x["seconds"].as_u64().unwrap_or(0)).sum::<u64>()})).collect::<Vec<_>>())
+        } else {
+            json!(rows)
+        };
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+    if rows.is_empty() && q.format == "text" {
+        println!("No {} recorded in that period.", if q.sessions { "sessions" } else { "connections" });
+        if !cfg.connection_records {
+            println!("(Connection records are off now: connection_records = no.)");
+        }
+        return Ok(());
+    }
+    let table = if cmd == "usage" { usage_rows(&rows, &q.by) } else { history_rows(&rows, q.sessions) };
+    print_rows(&table, &q.format);
+    Ok(())
+}
+
+fn usage_key(r: &Value, by: &str) -> String {
+    match by {
+        "viewer" => r["viewer"].as_str().map(|v| if v == "vnc" { "VNC viewer" } else { v }).unwrap_or("").to_string(),
+        k => r[k].as_str().unwrap_or("").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conn(user: &str, started: u64, seconds: u64, viewer: &str, desktop: &str) -> Value {
+        json!({"type": "connection", "user": user, "started": started, "ended": started + seconds, "seconds": seconds,
+               "viewer": viewer, "desktop": desktop, "from": "192.0.2.1", "new_session": true, "ended_by": "disconnected",
+               "client_version": "0.1.9", "client_browser": "Firefox 140"})
+    }
+
+    #[test]
+    fn queries() {
+        let now = 100 * 86400;
+        let q = parse_query("history", &[], now).unwrap();
+        assert_eq!((q.since, q.until, q.format.as_str(), q.sessions), (70 * 86400, u64::MAX, "text", false));
+        let q = parse_query("usage", &["--since".into(), "7d".into(), "--by".into(), "desktop".into(), "--format".into(), "csv".into()], now).unwrap();
+        assert_eq!((q.since, q.by.as_str(), q.format.as_str()), (93 * 86400, "desktop", "csv"));
+        assert!(parse_query("history", &["--by".into(), "user".into()], now).is_err());
+        assert!(parse_query("usage", &["--format".into(), "xml".into()], now).is_err());
+        assert!(parse_query("history", &["--since".into(), "2026-13-01".into()], now).is_err());
+        let day = parse_when("2026-12-08", now, false).unwrap();
+        assert_eq!(parse_when("2026-12-08", now, true).unwrap(), day + 86400);
+    }
+
+    #[test]
+    fn reports() {
+        let all = vec![
+            conn("alice", 1000, 600, "client", "gnome"),
+            conn("bob", 2000, 30, "web", "plasma"),
+            conn("alice", 5000, 7200, "vnc", "gnome"),
+            json!({"type": "session", "user": "alice", "started": 900, "ended": 9000, "seconds": 8100, "desktop": "gnome", "ended_by": "logged out from the desktop"}),
+        ];
+        let q = Query { since: 0, until: u64::MAX, user: None, format: "text".into(), sessions: false, by: "user".into() };
+        assert_eq!(select(&all, &q).len(), 3);
+        assert_eq!(select(&all, &Query { user: Some("bob".into()), ..q }).len(), 1);
+        let q = Query { since: 1700, until: 4000, user: None, format: "text".into(), sessions: false, by: "user".into() };
+        // alice's first (ended 1600) is before; her second starts after.
+        assert_eq!(select(&all, &q).iter().map(|r| r["user"].as_str().unwrap()).collect::<Vec<_>>(), ["bob"]);
+        let q = Query { since: 0, until: u64::MAX, user: None, format: "text".into(), sessions: true, by: "user".into() };
+        let rows = history_rows(&select(&all, &q), true);
+        assert_eq!(rows[1][1], "2 h 15 min");
+
+        let q = Query { since: 0, until: u64::MAX, user: None, format: "text".into(), sessions: false, by: "user".into() };
+        let sel = select(&all, &q);
+        let h = history_rows(&sel, false);
+        assert_eq!([h[1][3].as_str(), h[2][3].as_str(), h[3][3].as_str()], ["client 0.1.9", "web (Firefox 140)", "VNC viewer"]);
+        let u = usage_rows(&sel, "user");
+        assert_eq!(u[1][..4], ["alice", "2", "2 h 10 min", "1 h 05 min"].map(String::from));
+        let v = usage_rows(&sel, "viewer");
+        assert_eq!(v.iter().skip(1).map(|r| r[0].as_str()).collect::<Vec<_>>(), ["VNC viewer", "client", "web"]);
+        assert_eq!(duration(59), "59 s");
+    }
 }

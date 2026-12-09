@@ -66,6 +66,29 @@ Whether people may share a folder of their computer with their session
 (the Entanglement client's Share a Folder).
 .B no
 refuses it. Applies to sessions started afterwards.
+.TP
+.BR connection_records " = " no
+Keep connection records:
+.B yes
+records who connected, when and for how long, with which viewer (and what
+it says about itself: the Entanglement client's version and the client
+computer's system, or the browser, its operating system, screen, language
+and time zone), from which address, to which desktop, whether it started a
+new session, the session's size and scale, and how it ended; and each
+session's start, end and how it ended. They are kept in
+.I /var/lib/entanglement/connections.jsonl
+(root only) for
+.B entanglement-admin history
+and
+.BR usage .
+Off by default: they are personal data, so tell the people who use the
+server when you turn them on. Applies to connections made afterwards.
+.TP
+.BR connection_records_days " = " 90
+Delete connection records older than this many days (checked once a day,
+when records are written);
+.B 0
+keeps them until you delete them.
 .SH SEE ALSO
 .BR entanglement-admin (8),
 .BR entanglement-connect (1)

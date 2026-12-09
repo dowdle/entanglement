@@ -168,7 +168,7 @@ fn run() -> Result<()> {
         frames,
         input,
         name: format!("{user}@{} (Entanglement)", host.trim()),
-        viewers: rfb::Viewers::new(o.socket.with_file_name("viewers")),
+        viewers: Arc::new(rfb::Viewers::new(o.socket.with_file_name("viewers"))),
         resize,
         sound,
         clipboard: clip,

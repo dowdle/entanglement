@@ -703,33 +703,47 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   denials), AlmaLinux 10.3 and Debian 13 (`--server-info`: Plasma 6.7
   and 6.3 usable with the 3D graphics note; the page offers both).
 
-## 9. Connection records for administrators — not started
-What administrators can see about how Entanglement is used, now and
-afterwards (not just the sessions running at the moment, as
-`entanglement-admin list` shows).
-- A record of each connection: user, start and end time and how long,
-  which viewer (Entanglement client, web browser, other VNC viewer), where
-  from (the SSH or web client's address), the desktop (GNOME or KDE
-  Plasma), session sizes and scales used, whether it started a new
-  session or rejoined one, and how it ended (disconnect, log out, ended by
-  the administrator, timeout, error).
-- From the client: its version and the client computer's system (as far
-  as it says).
-- From the web page, what a browser can tell: browser and version,
-  operating system, screen size and pixel ratio, language and time zone,
-  and whether H.264 decoding and the microphone were used.
-- Where the records go: an append-only log on the server (one line per
-  connection, easy to parse) and/or the systemd journal with structured
-  fields; a setting for how long records are kept, and one to turn them
-  off (they are personal data).
-- `entanglement-admin` reports: recent connections, per user (connections,
-  total time), per desktop and per viewer type, for a chosen period;
-  plain text and CSV/JSON for other tools.
-- Document what is recorded in the User's Guide (users should know).
+## 9. Connection records for administrators — done 2026-12-08 (not released yet)
+Decided with the user: off by default (`connection_records = no`),
+kept 90 days (`connection_records_days`, 0: until deleted).
+- `entanglement-connect` (the user) leaves a note per connection in
+  `$XDG_RUNTIME_DIR/entanglement/connections/`; `entanglement-session`
+  (root, for the whole session) moves finished notes into
+  `/var/lib/entanglement/connections.jsonl` (JSON lines, root only,
+  flock'd, pruned once a day), adding the user's name itself, and writes
+  a record per session. Labelled `xdm_var_lib_t` (SELinux module 1.1.0):
+  the session runner runs as `xdm_t`, which keeps state there, not in
+  /var/log. A user can make up notes, but only about their own sessions.
+- Each connection: user, session, start, end, duration, viewer (client,
+  web, VNC), address (SSH's; for web logins the browser's, given by the
+  web server and believed only for logins from this computer), desktop,
+  new session or rejoined, size and scale at start and end (the agent's
+  note now has the scale), and how it ended (disconnected; the session's
+  end: logged out in the viewer or from the desktop, ended by the
+  administrator or the system, the disconnected timeout, an error; or
+  the connection lost). Each session: start, end, desktop, how it ended.
+- What viewers say about themselves comes in `ENTANGLEMENT_CLIENT` on the
+  remote command (`env ENTANGLEMENT_CLIENT='...' entanglement-connect`),
+  which older servers ignore: the client its version and system; the web
+  page the browser and version, OS, screen, pixel ratio, language, time
+  zone, H.264 and microphone ability. Values are cleaned to harmless
+  characters (they go in single quotes and in the records).
+- `entanglement-admin history [--sessions]` and `usage [--by
+  user|desktop|viewer]`, with `--since`/`--until` (a day or `30d`),
+  `--user` and `--format text|csv|json`. Settings, man pages
+  (entanglement.conf(5), entanglement-admin(8)) and the User's Guide (8.5
+  for administrators, 8.6 what is recorded, for users) say what is kept.
+- Tested in the Fedora VM: client, web (with browser details), VNC
+  viewer, Log Out, administrator end; no SELinux denials.
+- Moved to stage 10 (with the agent's per-viewer counting): every size
+  and scale used during a connection, and whether the microphone and
+  H.264 were actually used.
 
 ## 10. Bandwidth and connection quality — not started
 How much network a connection uses, to plan for it, and making slow
 connections feel quicker.
+- From stage 9: record in the connection records every size and scale a
+  connection used, and whether the microphone and H.264 were used.
 - Measure per connection: bytes sent and received, split by picture,
   sound, clipboard and files; frames per second; the picture encoding
   (H.264 or ZRLE); the session size and scale. Kept with the connection

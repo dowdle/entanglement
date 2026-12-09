@@ -42,6 +42,8 @@ install -D -m 644 data/man/entanglement-connect.1 "$D/usr/share/man/man1/entangl
 install -D -m 644 data/man/entanglement-admin.8 "$D/usr/share/man/man8/entanglement-admin.8"
 install -D -m 644 data/man/entanglement-agent.8 "$D/usr/share/man/man8/entanglement-agent.8"
 install -D -m 644 data/man/entanglement.conf.5 "$D/usr/share/man/man5/entanglement.conf.5"
+# Connection records (when turned on): root only.
+install -d -m 700 "$D/var/lib/entanglement"
 
 # Web access
 install -D -m 755 "$T/entanglement-web" "$D/usr/libexec/entanglement-web"
