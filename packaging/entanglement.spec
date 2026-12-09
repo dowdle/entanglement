@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.1.8
+Version:        0.1.9
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -201,6 +201,14 @@ fi
 %endif
 
 %changelog
+* Tue Dec 08 2026 Entanglement developers - 0.1.9-1
+- Connection records (off unless connection_records = yes): who connected,
+  when, for how long, with which viewer, from where, to which desktop and
+  how it ended, and each session; kept 90 days by default
+  (connection_records_days) in /var/lib/entanglement.
+- entanglement-admin history and usage report on them (text, CSV, JSON).
+- The client and web page describe themselves for the records.
+
 * Tue Dec 08 2026 Entanglement developers - 0.1.8-1
 - The server checks what it offers (system, version, usable desktops and
   why not, H.264, web access): entanglement-connect --server-info. The

@@ -36,9 +36,9 @@ Usage: entanglement-admin [list]
   usage        connections and time per user (or per desktop or viewer)
 
 Options of history and usage:
-  --since WHEN     from this day (YYYY-MM-DD) or this many days ago (30d);
-                   default: 30 days ago
-  --until WHEN     up to the end of this day (or this many days ago)
+  --since DAY      from this day: YYYY-MM-DD, or this many days ago (30d;
+                   0d is today); default: 30d
+  --until DAY      up to the end of this day
   --user USER      only this user's
   --format F       text (default), csv or json";
 
@@ -208,25 +208,35 @@ struct Query {
     by: String,
 }
 
-/// A day (`YYYY-MM-DD`, local midnight) or a number of days ago (`30d`);
-/// `end`: the end of that day instead of its start.
-fn parse_when(s: &str, today_now: u64, end: bool) -> Result<u64> {
-    if let Some(n) = s.strip_suffix('d').and_then(|n| n.parse::<u64>().ok()) {
-        return Ok(today_now.saturating_sub(n * 86400));
-    }
-    let parts: Vec<i32> = s.split('-').map(|p| p.parse().ok()).collect::<Option<_>>().context("a day is YYYY-MM-DD, or a number of days ago like 30d")?;
-    let [y, m, d] = parts[..] else { bail!("a day is YYYY-MM-DD, or a number of days ago like 30d") };
+/// Local midnight at the start of the day `days` after `y-m-d` (mktime
+/// normalises the day, so `days` may be negative).
+fn midnight(y: i32, m: i32, d: i32, days: i32) -> u64 {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_isdst) = (y - 1900, m - 1, d, -1);
-    let t = unsafe { libc::mktime(&mut tm) };
-    if t < 0 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        bail!("{s} is not a day");
+    (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_isdst) = (y - 1900, m - 1, d + days, -1);
+    unsafe { libc::mktime(&mut tm) }.max(0) as u64
+}
+
+/// A day: `YYYY-MM-DD`, or `Nd`, N days before today (`0d`: today).
+/// Its start (local midnight), or with `end` the start of the next day.
+fn parse_when(s: &str, now: u64, end: bool) -> Result<u64> {
+    let next = i32::from(end);
+    if let Some(n) = s.strip_suffix('d').and_then(|n| n.parse::<i32>().ok()).filter(|n| (0..=36500).contains(n)) {
+        let t = now as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe { libc::localtime_r(&t, &mut tm) };
+        return Ok(midnight(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, next - n));
     }
-    Ok(t as u64 + if end { 86400 } else { 0 })
+    let bad = || format!("{s} is not a day: give YYYY-MM-DD, or a number of days ago like 30d (0d: today)");
+    let parts: Vec<i32> = s.split('-').map(|p| p.parse().ok()).collect::<Option<_>>().with_context(bad)?;
+    let [y, m, d] = parts[..] else { bail!(bad()) };
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) || local_time(midnight(y, m, d, 0))[..10] != *s {
+        bail!(bad());
+    }
+    Ok(midnight(y, m, d, next))
 }
 
 fn parse_query(cmd: &str, args: &[String], today_now: u64) -> Result<Query> {
-    let mut q = Query { since: today_now.saturating_sub(30 * 86400), until: u64::MAX, user: None, format: "text".into(), sessions: false, by: "user".into() };
+    let mut q = Query { since: parse_when("30d", today_now, false)?, until: u64::MAX, user: None, format: "text".into(), sessions: false, by: "user".into() };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().with_context(|| format!("{name} needs a value"));
@@ -421,14 +431,20 @@ mod tests {
 
     #[test]
     fn queries() {
-        let now = 100 * 86400;
+        let now = parse_when("2026-12-08", 0, false).unwrap() + 15 * 3600;
+        let today = parse_when("0d", now, false).unwrap();
+        assert_eq!(today, parse_when("2026-12-08", now, false).unwrap());
+        assert_eq!(parse_when("0d", now, true).unwrap(), parse_when("2026-12-09", now, false).unwrap());
         let q = parse_query("history", &[], now).unwrap();
-        assert_eq!((q.since, q.until, q.format.as_str(), q.sessions), (70 * 86400, u64::MAX, "text", false));
+        assert_eq!((q.since, q.until, q.format.as_str(), q.sessions), (parse_when("2026-11-08", now, false).unwrap(), u64::MAX, "text", false));
         let q = parse_query("usage", &["--since".into(), "7d".into(), "--by".into(), "desktop".into(), "--format".into(), "csv".into()], now).unwrap();
-        assert_eq!((q.since, q.by.as_str(), q.format.as_str()), (93 * 86400, "desktop", "csv"));
+        assert_eq!((q.since, q.by.as_str(), q.format.as_str()), (parse_when("2026-12-01", now, false).unwrap(), "desktop", "csv"));
         assert!(parse_query("history", &["--by".into(), "user".into()], now).is_err());
         assert!(parse_query("usage", &["--format".into(), "xml".into()], now).is_err());
         assert!(parse_query("history", &["--since".into(), "2026-13-01".into()], now).is_err());
+        for bad in ["2026-02-30", "2026-1-5", "x", "-1d", "2026-12"] {
+            assert!(parse_when(bad, now, false).is_err(), "{bad}");
+        }
         let day = parse_when("2026-12-08", now, false).unwrap();
         assert_eq!(parse_when("2026-12-08", now, true).unwrap(), day + 86400);
     }

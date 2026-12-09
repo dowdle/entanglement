@@ -1,4 +1,4 @@
-.TH ENTANGLEMENT-ADMIN 8 2026-12 "Entanglement 0.1.8" "System Administration"
+.TH ENTANGLEMENT-ADMIN 8 2026-12 "Entanglement 0.1.9" "System Administration"
 .SH NAME
 entanglement-admin \- list and end Entanglement desktop sessions, and report on their use
 .SH SYNOPSIS
@@ -94,15 +94,17 @@ Options of
 and
 .BR usage :
 .TP
-.BI \-\-since " WHEN"
-From the start of this day
-.RI ( YYYY\-MM\-DD )
+.BI \-\-since " DAY"
+From the start of this day:
+.IR YYYY\-MM\-DD ,
 or this many days ago
-.RB ( 30d ).
-The default is 30 days ago.
+.RB ( 30d ;
+.B 0d
+is today). The default is
+.BR 30d .
 .TP
-.BI \-\-until " WHEN"
-Up to the end of this day (or this many days ago).
+.BI \-\-until " DAY"
+Up to the end of this day.
 .TP
 .BI \-\-user " USER"
 Only this user's.
