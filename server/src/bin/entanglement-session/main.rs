@@ -143,17 +143,6 @@ fn main() {
     }
 }
 
-/// Plasma's major version (5 for Plasma 5), from its Wayland session file
-/// (`X-KDE-PluginInfo-Version=5.27.12`); None when it cannot be told.
-fn plasma_major() -> Option<u32> {
-    major_version(&fs::read_to_string("/usr/share/wayland-sessions/plasma.desktop").ok()?)
-}
-
-fn major_version(desktop_file: &str) -> Option<u32> {
-    let v = desktop_file.lines().find_map(|l| l.trim().strip_prefix("X-KDE-PluginInfo-Version="))?;
-    v.trim().split('.').next()?.parse().ok()
-}
-
 fn run(name: &str) -> Result<()> {
     let cfg = Config::load();
     let user = User::by_name(name)?;
@@ -164,8 +153,7 @@ fn run(name: &str) -> Result<()> {
     let desktop = request.desktop.unwrap_or(cfg.desktop);
     let (width, height) = request.size.unwrap_or(cfg.size);
     if desktop == Desktop::Plasma
-        && let Some(v) = plasma_major()
-        && v < 6
+        && let Some(v) = entanglement_server::plasma_unsupported()
     {
         bail!(
             "KDE Plasma {v} cannot be shared (its KWin sends no picture of a screen with no display); Entanglement needs Plasma 6 or GNOME"
@@ -503,14 +491,3 @@ fn disconnected_too_long(user: &User, minutes: u64) -> bool {
     viewers == 0 && now().saturating_sub(since) >= minutes * 60
 }
 
-#[cfg(test)]
-mod tests {
-    use super::major_version;
-
-    #[test]
-    fn plasma_versions() {
-        assert_eq!(major_version("[Desktop Entry]\nExec=x\nX-KDE-PluginInfo-Version=5.27.12\n"), Some(5));
-        assert_eq!(major_version("X-KDE-PluginInfo-Version=6.5.3"), Some(6));
-        assert_eq!(major_version("[Desktop Entry]\n"), None);
-    }
-}

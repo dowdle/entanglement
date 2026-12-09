@@ -32,6 +32,8 @@ let lastClip = '';
 $('host').textContent = location.hostname;
 $('user').value = localStorage.getItem('entanglement.user') || '';
 $('desktop').value = localStorage.getItem('entanglement.desktop') || '';
+// A remembered choice this server no longer offers (Plasma on EL9).
+if ($('desktop').selectedIndex < 0) $('desktop').value = '';
 ($('user').value ? $('password') : $('user')).focus();
 
 function status(text, error = false) {

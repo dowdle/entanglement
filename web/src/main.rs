@@ -319,7 +319,22 @@ async fn static_file(ctx: &Ctx, path: &str) -> Option<(&'static str, Vec<u8>)> {
     if !meta.is_file() || meta.len() > 8 << 20 {
         return None;
     }
-    Some((content_type(&file), tokio::fs::read(&file).await.ok()?))
+    let mut body = tokio::fs::read(&file).await.ok()?;
+    if file == ctx.assets.join("index.html") && entanglement_server::plasma_unsupported().is_some() {
+        body = without_plasma(&body);
+    }
+    Some((content_type(&file), body))
+}
+
+/// The page without the KDE Plasma choice, for a server whose Plasma cannot
+/// be shared (Plasma 5, as on Enterprise Linux 9).
+fn without_plasma(page: &[u8]) -> Vec<u8> {
+    String::from_utf8_lossy(page)
+        .lines()
+        .filter(|l| !l.contains(r#"<option value="plasma">"#))
+        .flat_map(|l| [l, "\n"])
+        .collect::<String>()
+        .into_bytes()
 }
 
 async fn respond<S: AsyncWrite + Unpin>(s: &mut S, status: u16, ctype: &str, body: &[u8], req: &Request) -> Result<()> {
@@ -371,6 +386,12 @@ mod tests {
         for bad in ["/novnc/vnc.html", "/../etc/passwd", "/novnc/core/../../x", "/a//b", "/.hidden", "/%2e%2e/x", "x", "/novnc/core/"] {
             assert_eq!(f(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn plasma_choice_removed() {
+        let page = b"<select id=\"desktop\">\n  <option value=\"gnome\">GNOME</option>\n  <option value=\"plasma\">KDE Plasma</option>\n</select>\n";
+        assert_eq!(without_plasma(page), b"<select id=\"desktop\">\n  <option value=\"gnome\">GNOME</option>\n</select>\n");
     }
 
     #[test]

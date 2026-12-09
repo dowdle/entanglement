@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.1.6
+Version:        0.1.7
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -200,6 +200,11 @@ fi
 %endif
 
 %changelog
+* Tue Dec 08 2026 Entanglement developers - 0.1.7-1
+- Web access: the login page no longer offers KDE Plasma on a server whose
+  Plasma cannot be shared (Plasma 5, as on Enterprise Linux 9); a Plasma
+  choice remembered by the browser falls back to the server's choice.
+
 * Tue Dec 08 2026 Entanglement developers - 0.1.6-1
 - GNOME: the session scale is watched for a few seconds after it is set
   and set again if GNOME puts it back (GNOME 48 did, for 167 % and 200 %).

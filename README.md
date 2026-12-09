@@ -7,7 +7,7 @@ up the same session later from anywhere.
 
 Inspired by how ThinLinc works, but Wayland-native and fully open source.
 
-**Status: early (0.1.6), being tested.** Log in over SSH with the Linux
+**Status: early (0.1.7), being tested.** Log in over SSH with the Linux
 client, any VNC viewer or a web browser, get your own headless GNOME or KDE
 Plasma session, disconnect, come back to it later. Sound and microphone,
 copy and paste, a shared folder and H.264 for moving pictures work; RPM

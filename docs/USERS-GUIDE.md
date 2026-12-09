@@ -2,7 +2,7 @@
 
 # Entanglement User's Guide
 
-Version 0.1.6 · December 2026
+Version 0.1.7 · December 2026
 
 Entanglement is free software, licensed under the GNU General Public
 License, version 3 or later. Source code and packages:
@@ -114,26 +114,26 @@ There are three packages:
 **On Fedora:**
 
 ```
-sudo dnf install ./entanglement-server-0.1.6-1.fc45.x86_64.rpm
+sudo dnf install ./entanglement-server-0.1.7-1.fc45.x86_64.rpm
 ```
 
 **On Enterprise Linux 10** (RHEL 10, AlmaLinux, Rocky Linux):
 
 ```
-sudo dnf install ./entanglement-server-0.1.6-1.el10.x86_64.rpm
+sudo dnf install ./entanglement-server-0.1.7-1.el10.x86_64.rpm
 ```
 
 **On Enterprise Linux 9** (GNOME only: its KDE Plasma 5 cannot be
 shared):
 
 ```
-sudo dnf install ./entanglement-server-0.1.6-1.el9.x86_64.rpm
+sudo dnf install ./entanglement-server-0.1.7-1.el9.x86_64.rpm
 ```
 
 **On Debian:**
 
 ```
-sudo apt install ./entanglement-server_0.1.6-1_amd64.deb
+sudo apt install ./entanglement-server_0.1.7-1_amd64.deb
 ```
 
 On Enterprise Linux, **web access** (noVNC) and **KDE Plasma** come from
@@ -169,10 +169,10 @@ starting screen size, the session limit, and more. See
 On the server, after the server package:
 
 ```
-sudo dnf install ./entanglement-web-0.1.6-1.fc45.x86_64.rpm     # Fedora
-sudo dnf install ./entanglement-web-0.1.6-1.el10.x86_64.rpm     # EL 10
-sudo dnf install ./entanglement-web-0.1.6-1.el9.x86_64.rpm      # EL 9
-sudo apt install ./entanglement-web_0.1.6-1_amd64.deb           # Debian
+sudo dnf install ./entanglement-web-0.1.7-1.fc45.x86_64.rpm     # Fedora
+sudo dnf install ./entanglement-web-0.1.7-1.el10.x86_64.rpm     # EL 10
+sudo dnf install ./entanglement-web-0.1.7-1.el9.x86_64.rpm      # EL 9
+sudo apt install ./entanglement-web_0.1.7-1_amd64.deb           # Debian
 ```
 
 (On Enterprise Linux, with EPEL on: section 4.1.)
@@ -219,9 +219,9 @@ within 15 minutes, logins from that address are refused for a while.
 On each person's computer:
 
 ```
-sudo dnf install ./entanglement-client-0.1.6-1.fc45.x86_64.rpm   # Fedora
-sudo dnf install ./entanglement-client-0.1.6-1.el10.x86_64.rpm   # EL 10
-sudo apt install ./entanglement-client_0.1.6-1_amd64.deb         # Debian
+sudo dnf install ./entanglement-client-0.1.7-1.fc45.x86_64.rpm   # Fedora
+sudo dnf install ./entanglement-client-0.1.7-1.el10.x86_64.rpm   # EL 10
+sudo apt install ./entanglement-client_0.1.7-1_amd64.deb         # Debian
 ```
 
 There is no client for Enterprise Linux 9 (its GTK and libadwaita are
@@ -505,6 +505,8 @@ is expected before continuing.
 Enter your **user name** and **password** on the server, choose a
 **desktop** for a new session if you like, and click **Connect**. If the
 server asks for more, such as a one-time code, the page asks for it next.
+On a server that cannot run KDE Plasma (Enterprise Linux 9), the page
+offers only GNOME.
 
 Your desktop appears in the browser tab. It is **the same session** the
 client uses: a desktop you left open in the client is waiting for you

@@ -594,8 +594,12 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     (headless: `window.confirm` replaced first, as the question blocks
     CDP); choosing KDE Plasma shows the Plasma 5 refusal as an error. No
     SELinux denials. firewalld allows only ssh and cockpit by default
-    (8443 closed, as the guide says). Not done: the page still offers
-    KDE Plasma on EL9.
+    (8443 closed, as the guide says). The page then still offered KDE
+    Plasma on EL9; now (2026-12-08, after 0.1.6) the web server leaves
+    the KDE Plasma choice out of the page when the server's Plasma is
+    older than 6 (the same check the session runner refuses on, moved to
+    the shared library), and a remembered Plasma choice falls back to
+    the server's choice. Checked on EL9 with curl and headless Chromium.
   - Session scale now, by desktop (all tested 2026-12-08 at 100, 125,
     150, 167 and 200 %, sizes exact, pointer checked by clicking the
     clock; every desktop with 0.1.6):
@@ -642,9 +646,11 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     Debian 13; EL10 RPMs added to 0.1.0-2 later), v0.1.2 (Fedora 45,
     EL10, Debian 13), 2026-12-06; v0.1.3 (Fedora 45, EL10, EL9 without
     the client, Debian 13), 2026-12-07 (EL10 and Debian sessions last run
-    with 0.1.2); v0.1.4, v0.1.5 and v0.1.6 (same packages), 2026-12-08.
+    with 0.1.2); v0.1.4, v0.1.5, v0.1.6 and v0.1.7 (same packages), 2026-12-08.
     Sessions run with each release's own packages: 0.1.4 Fedora and EL9;
-    0.1.5 Fedora and EL10; 0.1.6 Fedora, Debian, EL9 and EL10 (all four). Version numbers: a code change raises the
+    0.1.5 Fedora and EL10; 0.1.6 Fedora, Debian, EL9 and EL10 (all four); 0.1.7 EL9 (page and
+    Plasma refusal) and Fedora (page still offers Plasma) only, as its
+    change matters only where Plasma is older than 6. Version numbers: a code change raises the
     version (0.1.x for fixes), the release after the dash is only for
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.

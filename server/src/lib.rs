@@ -54,6 +54,23 @@ impl Desktop {
     }
 }
 
+/// Plasma's major version (5 for Plasma 5), from its Wayland session file
+/// (`X-KDE-PluginInfo-Version=5.27.12`); None when it cannot be told.
+pub fn plasma_major() -> Option<u32> {
+    plasma_major_of(&std::fs::read_to_string("/usr/share/wayland-sessions/plasma.desktop").ok()?)
+}
+
+/// The Plasma version that this computer has and Entanglement cannot share
+/// (Plasma 5: its KWin sends no picture of a screen with no display).
+pub fn plasma_unsupported() -> Option<u32> {
+    plasma_major().filter(|&v| v < 6)
+}
+
+pub fn plasma_major_of(desktop_file: &str) -> Option<u32> {
+    let v = desktop_file.lines().find_map(|l| l.trim().strip_prefix("X-KDE-PluginInfo-Version="))?;
+    v.trim().split('.').next()?.parse().ok()
+}
+
 /// `1600x900` → (1600, 900), within what the desktops and VNC can do.
 pub fn parse_size(s: &str) -> Result<(u32, u32)> {
     let (w, h) = s.trim().split_once('x').context("a size is WIDTHxHEIGHT, like 1600x900")?;
@@ -408,6 +425,13 @@ pub fn uid_min() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plasma_versions() {
+        assert_eq!(plasma_major_of("[Desktop Entry]\nExec=x\nX-KDE-PluginInfo-Version=5.27.12\n"), Some(5));
+        assert_eq!(plasma_major_of("X-KDE-PluginInfo-Version=6.5.3"), Some(6));
+        assert_eq!(plasma_major_of("[Desktop Entry]\n"), None);
+    }
 
     #[test]
     fn current_size_from_the_agents_note() {
