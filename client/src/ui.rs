@@ -12,7 +12,7 @@ use adw::prelude::*;
 use gtk::glib::translate::IntoGlib;
 use gtk::{gdk, gio, glib};
 
-use crate::connection::{Connection, Event, Target};
+use crate::connection::{Check, Connection, Event, Target};
 use crate::settings::Settings;
 
 /// (name given to entanglement-connect, name shown)
@@ -65,6 +65,11 @@ struct Login {
     server: adw::EntryRow,
     user: adw::EntryRow,
     desktop: adw::ComboRow,
+    /// The desktops the Desktop row offers (DESKTOPS names): those the
+    /// server can run, when it is known.
+    desktop_ids: RefCell<Vec<&'static str>>,
+    /// The gear in the Server field: what the server offers.
+    info: gtk::Button,
     screen: adw::ComboRow,
     menu_key: adw::ComboRow,
     scale: adw::ComboRow,
@@ -94,6 +99,11 @@ pub struct Ui {
     app: adw::Application,
     login: Login,
     conn: RefCell<Option<Rc<Connection>>>,
+    /// A check of the server in progress ("Check Now").
+    checking: RefCell<Option<Check>>,
+    /// The server dialog while it is open, and its last check's outcome.
+    server_dialog: RefCell<Option<adw::ToolbarView>>,
+    check_said: RefCell<Option<String>>,
     tx: RefCell<Option<async_channel::Sender<Event>>>,
     viewer: RefCell<Option<Viewer>>,
     /// Which connection the events are for: older ones are ignored.
@@ -165,6 +175,9 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
         app: app.clone(),
         login: Login::build(app, &settings),
         conn: RefCell::new(None),
+        checking: RefCell::new(None),
+        server_dialog: RefCell::new(None),
+        check_said: RefCell::new(None),
         tx: RefCell::new(None),
         viewer: RefCell::new(None),
         id: Cell::new(0),
@@ -201,6 +214,15 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
     }
     let u = ui.clone();
     ui.login.button.connect_clicked(move |_| u.connect_clicked());
+    let u = ui.clone();
+    ui.login.info.connect_clicked(move |_| u.show_server_dialog());
+    let supported = gio::SimpleAction::new("supported", None);
+    let u = ui.clone();
+    supported.connect_activate(move |_, _| u.show_server_dialog());
+    ui.login.window.add_action(&supported);
+    let u = ui.clone();
+    ui.login.server.connect_changed(move |_| u.login.show_server_info());
+    ui.login.show_server_info();
     for entry in [&ui.login.server, &ui.login.user] {
         let u = ui.clone();
         entry.connect_entry_activated(move |_| u.connect_clicked());
@@ -219,6 +241,7 @@ impl Login {
         let view = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
         let menu = gio::Menu::new();
+        menu.append(Some("Supported Systems"), Some("win.supported"));
         menu.append(Some("About Entanglement"), Some("win.about"));
         header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text("Main Menu").build());
         view.add_top_bar(&header);
@@ -246,9 +269,18 @@ impl Login {
         let desktop = adw::ComboRow::builder()
             .title("Desktop")
             .subtitle("For a new session")
+            .subtitle_lines(0)
             .model(&gtk::StringList::new(&labels))
             .selected(DESKTOPS.iter().position(|d| d.0 == s.desktop).unwrap_or(0) as u32)
             .build();
+        let info = gtk::Button::builder()
+            .icon_name("emblem-system-symbolic")
+            .valign(gtk::Align::Center)
+            .tooltip_text("What this server offers, and the systems Entanglement supports")
+            .css_classes(["flat"])
+            .build();
+        info.update_property(&[gtk::accessible::Property::Label("Server information")]);
+        server.add_suffix(&info);
         let screen = adw::ComboRow::builder()
             .title("Screen")
             .model(&gtk::StringList::new(&["Window", "Full screen"]))
@@ -272,8 +304,30 @@ impl Login {
             .model(&gtk::StringList::new(&scale_labels))
             .selected(SCALES.iter().position(|k| k.0 == s.scale).unwrap_or(0) as u32)
             .build();
+        // The scale is under a gear in the Screen row; the row says it.
+        let scale_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+        scale_list.append(&scale);
+        let scale_box = gtk::Box::builder().margin_top(6).margin_bottom(6).margin_start(6).margin_end(6).width_request(340).build();
+        scale_box.append(&scale_list);
+        let screen_options = gtk::MenuButton::builder()
+            .icon_name("emblem-system-symbolic")
+            .valign(gtk::Align::Center)
+            .tooltip_text("Session scale: the size of text and windows in the session")
+            .css_classes(["flat"])
+            .popover(&gtk::Popover::builder().child(&scale_box).build())
+            .build();
+        screen_options.update_property(&[gtk::accessible::Property::Label("Screen options")]);
+        screen.add_suffix(&screen_options);
+        let show_scale = {
+            let screen = screen.clone();
+            move |scale: &adw::ComboRow| {
+                let label = SCALES[(scale.selected() as usize).min(SCALES.len() - 1)].1;
+                screen.set_subtitle(&format!("Session scale: {label}"));
+            }
+        };
+        show_scale(&scale);
+        scale.connect_selected_notify(show_scale);
         fields.add(&menu_key);
-        fields.add(&scale);
         body.append(&fields);
 
         let button = gtk::Button::with_label("Connect");
@@ -294,7 +348,48 @@ impl Login {
 
         view.set_content(Some(&body));
         window.set_content(Some(&view));
-        Login { window, server, user, desktop, screen, menu_key, scale, status, spinner, button, fields }
+        let desktop_ids = RefCell::new(DESKTOPS.iter().map(|d| d.0).collect());
+        Login { window, server, user, desktop, desktop_ids, info, screen, menu_key, scale, status, spinner, button, fields }
+    }
+
+    /// Offers only the desktops the server in the Server field can run
+    /// (as last checked), and which one is missing.
+    fn show_server_info(&self) {
+        let server = self.server.text().trim().to_string();
+        let info = crate::settings::server_info(&server);
+        let was = self.desktop_ids.borrow().get(self.desktop.selected() as usize).copied().unwrap_or("");
+        let mut ids: Vec<&'static str> = vec![""];
+        let mut notes: Vec<String> = Vec::new();
+        let mut default_label = "Server's default".to_string();
+        match &info {
+            None => ids.extend(DESKTOPS.iter().skip(1).map(|d| d.0)),
+            Some((i, _)) => {
+                for (id, _) in DESKTOPS.iter().skip(1) {
+                    let Ok(d) = entanglement_server::Desktop::parse(id) else { continue };
+                    match i.desktop(d) {
+                        // Why: in the server dialog (the Server row's gear).
+                        Some(di) if !di.usable => notes.push(format!("{} is not available on this server", d.title())),
+                        Some(_) => ids.push(id),
+                        // Not in the report: offered, as before.
+                        None => ids.push(id),
+                    }
+                }
+                default_label = format!("Default ({})", i.default.title());
+            }
+        }
+        let labels: Vec<String> = ids
+            .iter()
+            .map(|id| if id.is_empty() { default_label.clone() } else { DESKTOPS.iter().find(|d| d.0 == *id).map_or("", |d| d.1).to_string() })
+            .collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.desktop.set_model(Some(&gtk::StringList::new(&labels)));
+        self.desktop.set_selected(ids.iter().position(|id| *id == was).unwrap_or(0) as u32);
+        *self.desktop_ids.borrow_mut() = ids;
+        let mut sub = "For a new session".to_string();
+        for n in notes {
+            sub.push_str(&format!("\n{n}"));
+        }
+        self.desktop.set_subtitle(&glib::markup_escape_text(&sub));
     }
 
     fn busy(&self, busy: bool) {
@@ -308,6 +403,11 @@ impl Login {
 
 impl Ui {
     fn connect_clicked(self: &Rc<Self>) {
+        if self.checking.borrow_mut().take().is_some() {
+            self.login.busy(false);
+            self.login.status.set_text("");
+            return;
+        }
         if let Some(c) = self.conn.borrow_mut().take() {
             // Cancel while connecting.
             c.close();
@@ -316,6 +416,134 @@ impl Ui {
             return;
         }
         self.connect();
+    }
+
+    /// The server dialog (the gear in the Server field, or Supported
+    /// Systems in the menu).
+    fn show_server_dialog(self: &Rc<Self>) {
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        let dialog = adw::Dialog::builder().title("Server and Supported Systems").content_width(520).content_height(640).child(&view).build();
+        let u = self.clone();
+        dialog.connect_closed(move |_| {
+            u.server_dialog.borrow_mut().take();
+            u.check_said.borrow_mut().take();
+        });
+        *self.server_dialog.borrow_mut() = Some(view);
+        self.refresh_server_dialog();
+        dialog.present(Some(&self.login.window));
+    }
+
+    /// Fills the server dialog, when it is open: what the server in the
+    /// Server field offers (as last checked, with Check Now), then the
+    /// systems Entanglement supports (data/supported-systems.conf).
+    fn refresh_server_dialog(self: &Rc<Self>) {
+        let Some(view) = self.server_dialog.borrow().clone() else { return };
+        let row = |title: &str, sub: &str| {
+            let r = adw::ActionRow::builder().title(glib::markup_escape_text(title)).subtitle_lines(0).build();
+            if !sub.is_empty() {
+                r.set_subtitle(&glib::markup_escape_text(sub));
+            }
+            r
+        };
+        let page = adw::PreferencesPage::new();
+        let server = self.login.server.text().trim().to_string();
+        let checking = self.checking.borrow().is_some();
+        let g = adw::PreferencesGroup::new();
+        if server.is_empty() {
+            g.set_title("This server");
+            g.set_description(Some("Enter a server's name to see what it offers."));
+        } else {
+            g.set_title(&glib::markup_escape_text(&server));
+            let check = gtk::Button::builder()
+                .label(if checking { "Checking…" } else { "Check Now" })
+                .valign(gtk::Align::Center)
+                .tooltip_text("Ask the server now what it offers (logs in over SSH)")
+                .sensitive(!checking && self.conn.borrow().is_none())
+                .build();
+            let u = self.clone();
+            check.connect_clicked(move |_| u.check_clicked());
+            g.set_header_suffix(Some(&check));
+            let info = crate::settings::server_info(&server);
+            let mut description = match &info {
+                Some((_, checked)) => {
+                    let when = glib::DateTime::from_unix_local(*checked).ok().and_then(|t| t.format("%e %b %Y, %H:%M").ok());
+                    format!("As checked on {}.", when.map(|w| w.trim().to_string()).unwrap_or_default())
+                }
+                None => "Not checked yet: it is checked each time you connect, or now with Check Now.".into(),
+            };
+            if let Some(said) = &*self.check_said.borrow() {
+                description = format!("{said}\n{description}");
+            }
+            g.set_description(Some(&glib::markup_escape_text(&description)));
+            if let Some((i, _)) = info {
+                g.add(&row("System", &i.system));
+                g.add(&row("Entanglement", &i.version));
+                for d in &i.desktops {
+                    let state = match (d.usable, d.version.is_empty()) {
+                        (true, true) => "Can be used".to_string(),
+                        (true, false) => format!("Can be used ({})", d.version),
+                        (false, _) => "Cannot be used".to_string(),
+                    };
+                    let sub = if d.note.is_empty() { state } else { format!("{state}: {}", d.note) };
+                    g.add(&row(d.desktop.title(), &sub));
+                }
+                g.add(&row("Default desktop", i.default.title()));
+                g.add(&row(
+                    "H.264 video",
+                    match i.h264.as_str() {
+                        "yes" => "Yes",
+                        "maybe" => "If the server's graphics hardware can encode it",
+                        _ => "No: still pictures (ZRLE) only, heavier on slow links",
+                    },
+                ));
+                let web = if i.web_port == 0 { "Off".to_string() } else { format!("On, port {}", i.web_port) };
+                g.add(&row("Web access", &web));
+            }
+        }
+        page.add(&g);
+        for (title, items) in entanglement_server::systems::Supported::get().0 {
+            let g = adw::PreferencesGroup::builder().title(glib::markup_escape_text(&title)).build();
+            for (name, details) in items {
+                g.add(&row(&name, &details));
+            }
+            page.add(&g);
+        }
+        view.set_content(Some(&page));
+    }
+
+    /// Asks the server what it offers (its own ssh login).
+    fn check_clicked(self: &Rc<Self>) {
+        if self.conn.borrow().is_some() || self.checking.borrow().is_some() {
+            return;
+        }
+        let l = &self.login;
+        let server = l.server.text().trim().to_string();
+        if server.is_empty() {
+            return;
+        }
+        let (tx, rx) = async_channel::unbounded();
+        let id = self.id.get() + 1;
+        self.id.set(id);
+        match Check::start(Target { server, user: l.user.text().trim().to_string() }, tx) {
+            Ok(c) => *self.checking.borrow_mut() = Some(c),
+            Err(e) => {
+                *self.check_said.borrow_mut() = Some(format!("{e:#}"));
+                self.refresh_server_dialog();
+                return;
+            }
+        }
+        self.passwords.set(0);
+        *self.check_said.borrow_mut() = None;
+        l.busy(true);
+        l.status.set_text("Checking the server…");
+        self.refresh_server_dialog();
+        let ui = self.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(ev) = rx.recv().await {
+                ui.event(id, ev);
+            }
+        });
     }
 
     /// The session size to ask for: the screen the login window is on,
@@ -349,7 +577,7 @@ impl Ui {
             return;
         }
         let user = l.user.text().trim().to_string();
-        let desktop = DESKTOPS[(l.desktop.selected() as usize).min(DESKTOPS.len() - 1)].0;
+        let desktop = l.desktop_ids.borrow().get(l.desktop.selected() as usize).copied().unwrap_or("");
         let full = l.screen.selected() == 1;
         let (w, h) = self.session_size(full);
         self.asked.set((w, h, full));
@@ -429,7 +657,26 @@ impl Ui {
                 Some(v) => v.toasts.add_toast(adw::Toast::new(&s)),
                 None => self.login.status.set_text(&s),
             },
-            Event::Ready { name } => self.show_viewer(&name),
+            Event::Ready { name } => {
+                self.show_viewer(&name);
+                // What the server offers, kept for the login window.
+                if let (Some(c), Some(tx)) = (&*self.conn.borrow(), &*self.tx.borrow()) {
+                    c.check_server(tx.clone());
+                }
+            }
+            Event::ServerInfo { server, result } => {
+                let asked = self.checking.borrow_mut().take().is_some();
+                if let Ok(report) = &result {
+                    crate::settings::save_server_info(&server, report);
+                    self.login.show_server_info();
+                }
+                if asked {
+                    self.login.busy(false);
+                    self.login.status.set_text("");
+                    *self.check_said.borrow_mut() = result.err().map(|e| format!("Could not check the server: {e}"));
+                }
+                self.refresh_server_dialog();
+            }
             Event::Folder(r) => {
                 if let Some(v) = &*self.viewer.borrow() {
                     let text = match r {

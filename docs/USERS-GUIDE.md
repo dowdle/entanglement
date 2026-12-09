@@ -77,24 +77,50 @@ way to log in to Linux computers remotely.
 
 **The server**
 
-- A Linux computer with **GNOME** or **KDE Plasma 6** installed. Packages
-  are available for **Fedora 45**, **Enterprise Linux 10 and 9** (RHEL,
-  AlmaLinux, Rocky Linux) and **Debian 13**. Enterprise Linux 9 gets the
-  server and web access only, and only **GNOME** works there: its Plasma
-  5.27 cannot share a screen.
+- A Linux computer with **GNOME** or **KDE Plasma 6** installed (see
+  3.1 for the systems with packages).
 - An **SSH server** (OpenSSH) that the users can log in to.
 - Enough memory for the desktops: plan on roughly 1 GB per GNOME or
   Plasma session, more for heavy applications such as web browsers.
-- For KDE Plasma older than 6.8 (Debian 13 has 6.3): a graphics card with
-  3D acceleration. Without one, use GNOME.
 
 **Each person's computer**
 
-- For the **client**: Linux with GTK 4.16 and libadwaita 1.5 or newer
-  (Fedora 41 or newer, Enterprise Linux 10, Debian 13 or newer). Packages
-  are available for Fedora 45, Enterprise Linux 10 and Debian 13.
-- For **web access**: any current browser (Firefox, Chrome, Edge, Safari),
-  on any operating system.
+- For the **client**: Linux with GTK 4.16 and libadwaita 1.5 or newer.
+- For **web access**: any current browser, on any operating system.
+
+### 3.1 Supported systems
+
+The client (the **gear** in its **Server** field, or **Supported
+Systems** in its menu) and the web login page (**Supported systems**
+under the form) show this list too, and what the server you connect to
+offers (see 6.2).
+
+<!-- supported systems: from data/supported-systems.conf (cargo test checks it) -->
+
+**Servers**
+
+- Fedora 45: GNOME and KDE Plasma
+- Enterprise Linux 10 (RHEL, AlmaLinux, Rocky Linux): GNOME; KDE Plasma and web access from EPEL
+- Enterprise Linux 9 (RHEL, AlmaLinux, Rocky Linux): GNOME only (its KDE Plasma 5.27 cannot share a screen); web access from EPEL; no client
+- Debian 13: GNOME and KDE Plasma
+
+**Desktops on the server**
+
+- GNOME: 40 or newer
+- KDE Plasma: 6 or newer; before 6.8 (Debian 13 has 6.3) the server needs a graphics card with 3D acceleration
+
+**Client computers**
+
+- Fedora 41 or newer: packages for Fedora 45
+- Enterprise Linux 10: packages for Enterprise Linux 10
+- Debian 13 or newer: packages for Debian 13
+- Other Linux: GTK 4.16 and libadwaita 1.5 or newer, built from the source
+
+**Web browsers**
+
+- Firefox, Chrome, Edge, Safari: current versions, on any operating system
+
+<!-- end of supported systems -->
 
 ## 4. Installing
 
@@ -326,14 +352,33 @@ Start **Entanglement** from your applications. The login window opens:
 
 | Field | What to enter |
 |---|---|
-| **Server** | the server's name, such as `desktops.example.org` (add `:port` if its SSH server uses another port) |
+| **Server** | the server's name, such as `desktops.example.org` (add `:port` if its SSH server uses another port). Its **gear** button shows what that server offers, and the systems Entanglement supports (see 6.2). |
 | **User name** | your user name on the server |
-| **Desktop** | for a **new** session: GNOME, KDE Plasma, or the server's default. A running session keeps its desktop. |
-| **Screen** | **Window** (a large window) or **Full screen**, sized to the screen the window is on |
+| **Desktop** | for a **new** session: GNOME, KDE Plasma, or the server's default. A running session keeps its desktop. Once the client knows the server, it offers only the desktops the server can run, and says which one is missing. |
+| **Screen** | **Window** (a large window) or **Full screen**, sized to the screen the window is on. Its **gear** button holds the **Session scale**: the size of text and windows in the session, **As on this computer** (the scale of the screen the window is on) or 100 % to 300 %; the row shows the one chosen. |
 | **Menu key** | the key that opens the client's menu (F8 unless you change it) |
-| **Session scale** | the size of text and windows in the session: **As on this computer** (the scale of the screen the window is on) or 100 % to 300 % |
 
 Click **Connect**. The client remembers these choices for next time.
+
+### 6.2 What the server offers
+
+Each time you connect, the client asks the server what it offers and
+keeps the answer: the server's system and Entanglement version, which
+desktops it can run (and why not, as with KDE Plasma 5 on Enterprise
+Linux 9), its default desktop, H.264 video and web access. Asking takes
+no extra login and no noticeable time.
+
+The **gear** button in the **Server** field shows that answer, with when
+it was made, followed by the systems Entanglement supports (also under
+**Supported Systems** in the window's ☰ menu). **Check Now** asks the
+server again: for a server you have not connected to yet, or one that
+has changed since (it logs in over SSH, so it may ask for your
+password). A server whose Entanglement is older than 0.1.8 cannot
+answer; the client then offers every desktop, as before.
+
+If a server changed after it was checked (a desktop removed), the server
+still refuses a desktop it cannot run when the session starts, and says
+why; that connection updates what the client knows.
 
 **The first time you connect to a server**, the client shows the
 server's identity (its key fingerprint) and asks whether to trust it:
@@ -359,7 +404,7 @@ that question too.
 > in `~/.ssh/config` (such as another port or user name for the server)
 > apply as well.
 
-### 6.2 Your desktop
+### 6.3 Your desktop
 
 A few seconds later your desktop appears. The first connection starts it
 (this takes a few seconds); later connections return to it at once.
@@ -376,8 +421,8 @@ A few seconds later your desktop appears. The first connection starts it
 - **High-resolution screens** get a desktop with the screen's full
   sharpness, and with the same scale as your own desktop (a laptop set
   to 150 % or 167 % in its display settings shows the session's text and
-  windows at that size too). **Session scale** in the login window
-  chooses another. GNOME and Plasma round the scale to steps of their
+  windows at that size too). **Session scale** (the gear in the login
+  window's **Screen** row) chooses another. GNOME and Plasma round the scale to steps of their
   own (Plasma to eighths: 167 % becomes 162.5 %). GNOME on Enterprise
   Linux 9 and 10 has only whole scales, so 150 % and 167 % become 200 %,
   unless fractional scaling is turned on for the user (`gsettings set
@@ -385,7 +430,7 @@ A few seconds later your desktop appears. The first connection starts it
   then GNOME 40 makes 167 % into 175 %). The web page and other VNC
   viewers show the session at 100 %.
 
-### 6.3 The menu
+### 6.4 The menu
 
 Press **F8** (or the menu key you chose), or click the **☰** button in
 the title bar:
@@ -410,7 +455,7 @@ If F8 is needed by something else, for example when you run the client
 inside another remote desktop that uses F8 itself, choose another menu key
 in the login window: F9 to F12, Pause, or None.
 
-### 6.4 Sound and microphone
+### 6.5 Sound and microphone
 
 Each session has its own "Entanglement" speakers and microphone, which the
 session uses automatically.
@@ -423,7 +468,7 @@ session uses automatically.
 
 Sound is compressed (Opus) to use little network capacity.
 
-### 6.5 Copy and paste
+### 6.6 Copy and paste
 
 Text copied on your computer can be pasted in the session, and text copied
 in the session can be pasted on your computer. What you copy on your
@@ -432,7 +477,7 @@ computer is passed to the session when the Entanglement window is active
 two apart. Your administrator may limit copying to one direction, or turn
 it off.
 
-### 6.6 Sharing a folder
+### 6.7 Sharing a folder
 
 **Share a Folder…** lets you pick a folder on your computer. It appears in
 the session as **`~/Entanglement/`*folder name***, and applications there
@@ -448,7 +493,7 @@ can open and save files in it directly.
 
 Your administrator may turn folder sharing off.
 
-### 6.7 Disconnecting and logging out
+### 6.8 Disconnecting and logging out
 
 - **Disconnect** (or closing the window) leaves your desktop running on
   the server. Connect again, from any computer, to continue.
@@ -459,7 +504,7 @@ Your administrator may turn folder sharing off.
 Your administrator may set sessions to end after a period with nobody
 connected.
 
-### 6.8 Starting the client from a terminal
+### 6.9 Starting the client from a terminal
 
 ```
 entanglement alice@desktops.example.org
@@ -474,7 +519,7 @@ while things move, try `--h264 software`, then `--h264 off`. `--scale`
 sets the session scale (`auto`, or `100` to `300`). These choices are
 remembered for the next start.
 
-### 6.9 Other VNC viewers
+### 6.10 Other VNC viewers
 
 Entanglement desktops speak the standard VNC protocol, so other VNC
 viewers (TigerVNC, for example) can connect too, through SSH. On your
@@ -505,8 +550,11 @@ is expected before continuing.
 Enter your **user name** and **password** on the server, choose a
 **desktop** for a new session if you like, and click **Connect**. If the
 server asks for more, such as a one-time code, the page asks for it next.
-On a server that cannot run KDE Plasma (Enterprise Linux 9), the page
-offers only GNOME.
+The page offers only the desktops the server can run (on Enterprise
+Linux 9, only GNOME). **Supported systems**, under the form, lists the
+desktops this server offers and the systems Entanglement supports. (The
+page does not show the server's system or versions: anyone can open it
+before logging in.)
 
 Your desktop appears in the browser tab. It is **the same session** the
 client uses: a desktop you left open in the client is waiting for you
@@ -699,7 +747,7 @@ people connect with.
 | No sound in the client | The client plays sound with `pw-cat` (package `pipewire-utils` on Fedora, `pipewire-bin` on Debian). Check **Play Sound** in the menu. |
 | Typed characters come out wrong | With the client, the layout follows yours (GTK 4.18 or newer). With other viewers, set the session's keyboard layout to match your keyboard. |
 | "The server is full" | The server runs `max_sessions` sessions already; see `sudo entanglement-admin`. |
-| Text in the session is tiny or huge | Check **Session scale** in the login window (or `--scale`). A session last used from the web page or another VNC viewer is at 100 % until the client sets its scale again. |
+| Text in the session is tiny or huge | Check **Session scale** (the gear in the login window's **Screen** row, or `--scale`). A session last used from the web page or another VNC viewer is at 100 % until the client sets its scale again. |
 | A session is stuck | `sudo entanglement-admin end USER`, then connect again. |
 | "The desktop started, but its screen cannot be shared" | The agent could not get the desktop's screen. If the message names PipeWire, check that it runs for that user (`systemctl --user status pipewire.socket` as them); Entanglement starts it when it can. See `journalctl -t entanglement-session`. |
 

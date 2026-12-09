@@ -655,46 +655,48 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
 
-## 8a. Small features before stage 9 — not started
-- Supported systems, shown where people connect, so they need not look
-  them up in the User's Guide:
-  - What: server systems and their desktops (Fedora 45, Enterprise Linux
-    10 and 9, Debian 13; GNOME, KDE Plasma 6 and what each needs, such as
-    Plasma's 3D graphics before 6.8), client systems (GTK 4.16 and
-    libadwaita 1.5: Fedora 41+, EL10, Debian 13+) and web browsers.
-  - Client: a "Supported Systems" section in the About dialog (reachable
-    from the login window).
-  - Web page: a "Supported systems" link under the login form that opens
-    the list.
-  - Kept current: one data file (`data/compatibility.toml`) is the only
-    place the list is written. The client builds it in, the web server
-    serves it, and a test checks the User's Guide's "What you need"
-    section against it and fails when they differ. A release that
-    changes what is supported edits that file (a release checklist step);
-    the release notes' table follows it too.
-- What this server offers: the server checks itself and tells the
-  viewers, so they offer only what works there.
-  - The check, on the server (shared library, used by
-    `entanglement-connect`, the web server and `entanglement-session`):
-    the system (`/etc/os-release`), the Entanglement version, each
-    desktop and whether it can be used (GNOME installed; Plasma installed,
-    6 or newer, with 3D graphics before 6.8), and extras (H.264, sound,
-    web access). It reads a few files, no package queries, so it takes
-    milliseconds and does not slow connecting. It replaces the Plasma 5
-    check of 0.1.7.
-  - Client: the report comes with every connection (on the SSH
-    connection it already makes, no extra login). The client keeps the
-    last report per server in its settings and uses it before connecting
-    (the login window offers only the desktops that work there, and says
-    why one is missing). Each connection refreshes it quietly; a "Check
-    Server" button checks on demand (for a server never connected to, or
-    one that has changed).
-  - Web page: asks its own server when it loads (nothing to keep), and
-    the "Supported systems" list shows this server's report beside the
-    general list.
-  - A kept report can be out of date (Plasma removed since): the session
-    runner still checks each request and refuses with a clear message,
-    and that connection's report updates what the client keeps.
+## 8a. Small features before stage 9 — done 2026-12-08 (not released yet)
+- Supported systems, shown where people connect:
+  - `data/supported-systems.conf` is the only place the list is written
+    (`[Section]`, then `Name: details` lines; plain text rather than
+    TOML, like the other settings files). Built into the server library
+    (`systems::Supported`), so the client and the web server show it.
+  - The User's Guide's 3.1 is a block made from it; a test fails when
+    they differ, and `UPDATE_GUIDE=1 cargo test -p entanglement-server`
+    rewrites the block. A release that changes what is supported edits
+    the file; the release notes' table follows it by hand.
+  - Client: the gear in the Server field opens "Server and Supported
+    Systems" (also Supported Systems in the ☰ menu). Web page: a
+    "Supported systems" link under the form opens a dialog
+    (`/supported.json`).
+- What this server offers:
+  - `systems::ServerInfo::check()`: `/etc/os-release`, Entanglement's
+    version, the default desktop, each desktop (GNOME: gnome-shell
+    installed; Plasma: startplasma-wayland installed, version from its
+    session file, unusable before 6, a 3D graphics note before 6.8),
+    H.264 (yes with x264/openh264 GStreamer plugins, maybe with only
+    VA/NVIDIA ones), web access's port when it runs. About 5 ms (Fedora
+    and EL9 VMs). `entanglement-connect --server-info` prints it
+    (`key = value`); `entanglement-session` refuses an unusable desktop
+    with its note (replaces 0.1.7's Plasma 5 check); the web page leaves
+    out unusable desktops.
+  - Client: after each connection is up, asks over the same SSH login
+    (ControlMaster) and keeps the answer in
+    `~/.config/entanglement/servers/SERVER`. The Desktop row offers only
+    usable desktops ("Default (GNOME)" when the default is known) and
+    says which one is missing; the dialog shows the details, when they
+    were checked, and Check Now (its own SSH login). Older servers
+    answer "unknown option": the client says they are too old and offers
+    every desktop.
+  - The web page shows only the desktops, not the system or versions
+    (anyone can open it before logging in).
+- Login window tidied: Session scale moved under a gear in the Screen
+  row (the row's subtitle shows the chosen scale).
+- Tested in the VMs: `--server-info` on Fedora 45 and AlmaLinux 9.9;
+  client on Xvfb (Check Now, the dialog, an EL9-style report hiding
+  Plasma, the scale popover); web page dialog in Chromium; EL9 page
+  without Plasma and the Plasma refusal through the web login. Still to
+  do: new screenshots of the client's login window for the guide.
 
 ## 9. Connection records for administrators — not started
 What administrators can see about how Entanglement is used, now and

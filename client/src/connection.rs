@@ -48,6 +48,9 @@ pub enum Event {
     ScaleOffered,
     /// The connection ended, with the reason when it is an error.
     Closed(Option<String>),
+    /// What the server offers (`entanglement-connect --server-info`'s
+    /// text), or why it could not tell.
+    ServerInfo { server: String, result: Result<String, String> },
 }
 
 /// A copy of the remote screen (BGRA).
@@ -584,6 +587,86 @@ impl Drop for Connection {
     }
 }
 
+const SERVER_INFO: [&str; 2] = ["entanglement-connect", "--server-info"];
+
+/// `entanglement-connect --server-info`'s outcome: the report, or why
+/// there is none.
+fn server_info_result(ok: bool, out: &str, err: &str) -> Result<String, String> {
+    if ok && entanglement_server::systems::ServerInfo::parse(out).is_some() {
+        return Ok(out.to_string());
+    }
+    if err.contains("unknown option") {
+        return Err("This server's Entanglement is too old to tell what it offers (0.1.8 or newer can).".into());
+    }
+    let said = err
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty() && !l.starts_with("Warning: Permanently added"))
+        .map(|l| l.strip_prefix("entanglement: ").unwrap_or(l).to_string());
+    Err(said.unwrap_or_else(|| "The server did not answer.".into()))
+}
+
+impl Connection {
+    /// Asks the server what it offers, in the background, over this
+    /// connection's login (no password asked again); the answer comes as
+    /// `Event::ServerInfo`.
+    pub fn check_server(&self, tx: async_channel::Sender<Event>) {
+        let remote: Vec<String> = SERVER_INFO.iter().map(|s| s.to_string()).collect();
+        let cmd = self.target.ssh(&remote, &self.askpass.path);
+        let server = self.target.server.clone();
+        std::thread::spawn(move || {
+            let result = match cmd.and_then(|mut c| Ok(c.stdin(Stdio::null()).output()?)) {
+                Ok(o) => server_info_result(o.status.success(), &String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr)),
+                Err(e) => Err(format!("{e:#}")),
+            };
+            let _ = tx.send_blocking(Event::ServerInfo { server, result });
+        });
+    }
+}
+
+/// A "Check Server" in progress: its own ssh login (questions come as
+/// `Event::Ask`), the answer as `Event::ServerInfo`. Dropping it cancels it.
+pub struct Check {
+    child: Arc<Mutex<Child>>,
+    _askpass: AskpassServer,
+}
+
+impl Check {
+    pub fn start(target: Target, tx: async_channel::Sender<Event>) -> Result<Check> {
+        let askpass = AskpassServer::start(tx.clone())?;
+        let remote: Vec<String> = SERVER_INFO.iter().map(|s| s.to_string()).collect();
+        let mut child = target.ssh(&remote, &askpass.path)?.spawn().context("cannot run ssh (is OpenSSH's client installed?)")?;
+        drop(child.stdin.take());
+        let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let child = Arc::new(Mutex::new(child));
+        let waited = child.clone();
+        let server = target.server;
+        std::thread::spawn(move || {
+            let e = std::thread::spawn(move || {
+                let mut s = String::new();
+                let _ = err.read_to_string(&mut s);
+                s
+            });
+            let mut o = String::new();
+            let _ = out.read_to_string(&mut o);
+            let e = e.join().unwrap_or_default();
+            // Not locked while reading: cancelling kills it meanwhile.
+            let ok = waited.lock().unwrap().wait().is_ok_and(|s| s.success());
+            let _ = tx.send_blocking(Event::ServerInfo { server, result: server_info_result(ok, &o, &e) });
+        });
+        Ok(Check { child, _askpass: askpass })
+    }
+}
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        // Locked: ssh has finished and is being waited for.
+        if let Ok(mut c) = self.child.try_lock() {
+            let _ = c.kill();
+        }
+    }
+}
+
 fn is_eof(e: &anyhow::Error) -> bool {
     e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof)
 }
@@ -761,6 +844,16 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_info_answers() {
+        let report = "version = 0.1.8\nsystem = Fedora\ndefault = gnome\ngnome.usable = true\n";
+        assert_eq!(server_info_result(true, report, ""), Ok(report.to_string()));
+        let old = "entanglement: unknown option --server-info\n\nUsage: entanglement-connect ...\n";
+        assert!(server_info_result(false, "", old).unwrap_err().contains("too old"));
+        assert_eq!(server_info_result(false, "", "bash: line 1: entanglement-connect: command not found\n"), Err("bash: line 1: entanglement-connect: command not found".into()));
+        assert_eq!(server_info_result(true, "nonsense", ""), Err("The server did not answer.".into()));
+    }
 
     fn hp(s: &str) -> (String, Option<u16>) {
         Target { server: s.into(), user: String::new() }.host_port().unwrap()

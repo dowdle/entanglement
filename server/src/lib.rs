@@ -1,7 +1,8 @@
 //! What `entanglement-session` (root, starts sessions) and
 //! `entanglement-connect` (the user, over SSH) share: the server's
 //! settings, the user's session request, and the session records in
-//! /run/entanglement/sessions.
+//! /run/entanglement/sessions; and what the server supports and offers
+//! ([`systems`]).
 //!
 //! SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -13,6 +14,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+
+pub mod systems;
 
 pub const CONFIG_FILE: &str = "/etc/entanglement/entanglement.conf";
 pub const SESSIONS_DIR: &str = "/run/entanglement/sessions";
@@ -31,6 +34,8 @@ pub enum Desktop {
 }
 
 impl Desktop {
+    pub const ALL: [Desktop; 2] = [Desktop::Gnome, Desktop::Plasma];
+
     pub fn parse(s: &str) -> Result<Desktop> {
         match s.trim().to_ascii_lowercase().as_str() {
             "gnome" => Ok(Desktop::Gnome),
@@ -52,23 +57,6 @@ impl Desktop {
             Desktop::Plasma => "KDE Plasma",
         }
     }
-}
-
-/// Plasma's major version (5 for Plasma 5), from its Wayland session file
-/// (`X-KDE-PluginInfo-Version=5.27.12`); None when it cannot be told.
-pub fn plasma_major() -> Option<u32> {
-    plasma_major_of(&std::fs::read_to_string("/usr/share/wayland-sessions/plasma.desktop").ok()?)
-}
-
-/// The Plasma version that this computer has and Entanglement cannot share
-/// (Plasma 5: its KWin sends no picture of a screen with no display).
-pub fn plasma_unsupported() -> Option<u32> {
-    plasma_major().filter(|&v| v < 6)
-}
-
-pub fn plasma_major_of(desktop_file: &str) -> Option<u32> {
-    let v = desktop_file.lines().find_map(|l| l.trim().strip_prefix("X-KDE-PluginInfo-Version="))?;
-    v.trim().split('.').next()?.parse().ok()
 }
 
 /// `1600x900` → (1600, 900), within what the desktops and VNC can do.
@@ -426,12 +414,6 @@ pub fn uid_min() -> u32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn plasma_versions() {
-        assert_eq!(plasma_major_of("[Desktop Entry]\nExec=x\nX-KDE-PluginInfo-Version=5.27.12\n"), Some(5));
-        assert_eq!(plasma_major_of("X-KDE-PluginInfo-Version=6.5.3"), Some(6));
-        assert_eq!(plasma_major_of("[Desktop Entry]\n"), None);
-    }
 
     #[test]
     fn current_size_from_the_agents_note() {

@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use entanglement_server::Config;
+use entanglement_server::systems::{DesktopInfo, Supported};
+use entanglement_server::{Config, Desktop};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
@@ -314,27 +315,52 @@ fn content_type(p: &Path) -> &'static str {
 }
 
 async fn static_file(ctx: &Ctx, path: &str) -> Option<(&'static str, Vec<u8>)> {
+    if path.split(['?', '#']).next() == Some("/supported.json") {
+        return Some(("application/json", supported_json()));
+    }
     let file = file_for(ctx, path)?;
     let meta = tokio::fs::metadata(&file).await.ok()?;
     if !meta.is_file() || meta.len() > 8 << 20 {
         return None;
     }
     let mut body = tokio::fs::read(&file).await.ok()?;
-    if file == ctx.assets.join("index.html") && entanglement_server::plasma_unsupported().is_some() {
-        body = without_plasma(&body);
+    if file == ctx.assets.join("index.html") {
+        let unusable: Vec<Desktop> = Desktop::ALL.into_iter().filter(|&d| !DesktopInfo::check(d).usable).collect();
+        if !unusable.is_empty() {
+            body = without_desktops(&body, &unusable);
+        }
     }
     Some((content_type(&file), body))
 }
 
-/// The page without the KDE Plasma choice, for a server whose Plasma cannot
-/// be shared (Plasma 5, as on Enterprise Linux 9).
-fn without_plasma(page: &[u8]) -> Vec<u8> {
+/// The page without the choice of desktops this server cannot run (KDE
+/// Plasma 5 on Enterprise Linux 9, one that is not installed).
+fn without_desktops(page: &[u8], desktops: &[Desktop]) -> Vec<u8> {
     String::from_utf8_lossy(page)
         .lines()
-        .filter(|l| !l.contains(r#"<option value="plasma">"#))
+        .filter(|l| !desktops.iter().any(|d| l.contains(&format!(r#"<option value="{}">"#, d.name()))))
         .flat_map(|l| [l, "\n"])
         .collect::<String>()
         .into_bytes()
+}
+
+/// /supported.json: the supported systems, and the desktops this server
+/// offers. (Not its system or versions: anyone can load the page before
+/// logging in.)
+fn supported_json() -> Vec<u8> {
+    let lists: Vec<_> = Supported::get()
+        .0
+        .into_iter()
+        .map(|(title, items)| {
+            serde_json::json!({"title": title, "items": items.into_iter().map(|(n, d)| serde_json::json!([n, d])).collect::<Vec<_>>()})
+        })
+        .collect();
+    let desktops: Vec<_> = Desktop::ALL
+        .into_iter()
+        .map(DesktopInfo::check)
+        .map(|d| serde_json::json!({"id": d.desktop.name(), "title": d.desktop.title(), "usable": d.usable, "note": d.note}))
+        .collect();
+    serde_json::to_vec(&serde_json::json!({"supported": lists, "desktops": desktops})).unwrap_or_default()
 }
 
 async fn respond<S: AsyncWrite + Unpin>(s: &mut S, status: u16, ctype: &str, body: &[u8], req: &Request) -> Result<()> {
@@ -389,9 +415,18 @@ mod tests {
     }
 
     #[test]
-    fn plasma_choice_removed() {
+    fn desktop_choices_removed() {
         let page = b"<select id=\"desktop\">\n  <option value=\"gnome\">GNOME</option>\n  <option value=\"plasma\">KDE Plasma</option>\n</select>\n";
-        assert_eq!(without_plasma(page), b"<select id=\"desktop\">\n  <option value=\"gnome\">GNOME</option>\n</select>\n");
+        assert_eq!(without_desktops(page, &[Desktop::Plasma]), b"<select id=\"desktop\">\n  <option value=\"gnome\">GNOME</option>\n</select>\n");
+        assert_eq!(without_desktops(page, &[Desktop::Gnome, Desktop::Plasma]), b"<select id=\"desktop\">\n</select>\n");
+    }
+
+    #[test]
+    fn supported() {
+        let j: serde_json::Value = serde_json::from_slice(&supported_json()).unwrap();
+        assert_eq!(j["supported"][0]["title"], "Servers");
+        assert!(j["supported"][0]["items"][0][0].as_str().unwrap().starts_with("Fedora"));
+        assert_eq!(j["desktops"].as_array().unwrap().len(), 2);
     }
 
     #[test]

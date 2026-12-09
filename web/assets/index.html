@@ -31,6 +31,7 @@
     </label>
     <button id="connect" type="submit">Connect</button>
     <p id="status" role="status" aria-live="polite"></p>
+    <button type="button" id="show-supported" class="link">Supported systems</button>
   </form>
   <form id="question" hidden>
     <h1><img class="logo" src="favicon.svg" alt="" width="72" height="72">Entanglement</h1>
@@ -42,6 +43,13 @@
     </div>
   </form>
 </main>
+<dialog id="supported" aria-labelledby="supported-title">
+  <div class="dialog-head">
+    <h2 id="supported-title">Supported systems</h2>
+    <button type="button" id="close-supported" class="plain">Close</button>
+  </div>
+  <div id="supported-body"><p>Loading…</p></div>
+</dialog>
 <div id="screen" hidden></div>
 <div id="bar" hidden>
   <button id="menu-button" title="Menu" aria-haspopup="true" aria-expanded="false">⋯<span id="mic-state" title="The session is using your microphone" hidden> 🎙</span></button>

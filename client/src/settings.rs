@@ -113,3 +113,32 @@ impl Settings {
         );
     }
 }
+
+// ------------------------------------------------------------ what servers offer
+
+/// ~/.config/entanglement/servers/SERVER: the last `--server-info` report
+/// of each server connected to (or checked), with when it was made.
+fn server_file(server: &str) -> Option<PathBuf> {
+    let name: String = server.trim().to_lowercase().chars().map(|c| if c == '/' || c.is_control() { '_' } else { c }).collect();
+    if name.is_empty() || name.starts_with('.') {
+        return None;
+    }
+    Some(file()?.parent()?.join("servers").join(name))
+}
+
+/// The server's last report and when it was made (seconds since 1970).
+pub fn server_info(server: &str) -> Option<(entanglement_server::systems::ServerInfo, i64)> {
+    let text = std::fs::read_to_string(server_file(server)?).ok()?;
+    let checked = text.lines().find_map(|l| l.strip_prefix("checked = ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    Some((entanglement_server::systems::ServerInfo::parse(&text)?, checked))
+}
+
+/// Keeps the server's report (made now).
+pub fn save_server_info(server: &str, report: &str) {
+    let Some(f) = server_file(server) else { return };
+    if let Some(dir) = f.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let _ = std::fs::write(f, format!("checked = {now}\n{report}"));
+}

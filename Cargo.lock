@@ -488,6 +488,7 @@ version = "0.1.7"
 dependencies = [
  "anyhow",
  "async-channel",
+ "entanglement-server",
  "flate2",
  "gstreamer 0.23.7",
  "gstreamer-app 0.23.5",

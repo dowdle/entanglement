@@ -36,6 +36,49 @@ $('desktop').value = localStorage.getItem('entanglement.desktop') || '';
 if ($('desktop').selectedIndex < 0) $('desktop').value = '';
 ($('user').value ? $('password') : $('user')).focus();
 
+// Supported systems, and the desktops this server offers (/supported.json).
+function element(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text !== undefined) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+}
+
+async function showSupported() {
+    const body = $('supported-body');
+    $('supported').showModal();
+    try {
+        const r = await fetch('supported.json', { cache: 'no-store' });
+        if (!r.ok) throw new Error(r.status);
+        const info = await r.json();
+        const parts = [element('h3', `This server (${location.hostname}) offers`)];
+        const ul = element('ul');
+        for (const d of info.desktops) {
+            const li = element('li');
+            li.append(element('strong', d.title), `: ${d.usable ? 'yes' : 'no'}`);
+            if (d.note) li.append(element('div', d.note, 'muted'));
+            ul.append(li);
+        }
+        parts.push(ul);
+        for (const list of info.supported) {
+            parts.push(element('h3', list.title));
+            const items = element('ul');
+            for (const [name, details] of list.items) {
+                const li = element('li');
+                li.append(element('strong', name));
+                if (details) li.append(`: ${details}`);
+                items.append(li);
+            }
+            parts.push(items);
+        }
+        body.replaceChildren(...parts);
+    } catch (e) {
+        body.replaceChildren(element('p', `The list could not be loaded (${e.message}).`));
+    }
+}
+$('show-supported').addEventListener('click', showSupported);
+$('close-supported').addEventListener('click', () => $('supported').close());
+
 function status(text, error = false) {
     $('status').textContent = text;
     $('status').classList.toggle('error', error);

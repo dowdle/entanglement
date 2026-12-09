@@ -29,4 +29,14 @@ button.plain { background: #8883; color: var(--fg); }
 #menu button[aria-checked]::before { content: ""; display: inline-block; width: 1.4em; }
 #menu button[aria-checked="true"]::before { content: "✓"; }
 #menu hr { width: 100%; border: 0; border-top: 1px solid #8884; margin: .2em 0; }
+button.link { background: none; color: var(--accent); font-weight: normal; padding: 0; align-self: center; text-decoration: underline; }
+dialog { background: var(--card); color: var(--fg); border: 0; border-radius: 12px; padding: 1.5em; width: 34em; max-width: calc(100% - 2em);
+         max-height: calc(100% - 2em); box-shadow: 0 2px 24px rgb(0 0 0 / 35%); }
+dialog::backdrop { background: rgb(0 0 0 / 40%); }
+.dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 1em; }
+dialog h2 { margin: 0; font-size: 1.25em; }
+dialog h3 { margin: 1.1em 0 .3em; font-size: 1em; }
+dialog ul { margin: 0; padding-left: 1.2em; }
+dialog li { margin: .2em 0; }
+dialog .muted { color: var(--muted); }
 [hidden] { display: none !important; }

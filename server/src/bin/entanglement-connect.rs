@@ -21,7 +21,7 @@ use entanglement_server::{Desktop, Record, Request, User, local_time, now, parse
 
 const USAGE: &str = "\
 Usage: entanglement-connect [--desktop gnome|plasma] [--size WIDTHxHEIGHT]
-       entanglement-connect --socket-path | --status | --end
+       entanglement-connect --socket-path | --status | --end | --server-info
 
 Starts your Entanglement desktop session on this server if it is not
 running, then carries the VNC connection over standard input and output
@@ -32,13 +32,17 @@ running, then carries the VNC connection over standard input and output
   --socket-path    start the session, then print the agent's socket path
                    (for ssh -L) instead of connecting
   --status         show your session
-  --end            log out of your session";
+  --end            log out of your session
+  --server-info    show what this server offers (its system, Entanglement's
+                   version, the desktops that can be used); the client
+                   keeps it to offer only those";
 
 enum Mode {
     Connect,
     SocketPath,
     Status,
     End,
+    ServerInfo,
 }
 
 fn main() {
@@ -59,6 +63,7 @@ fn run() -> Result<()> {
             "--socket-path" => mode = Mode::SocketPath,
             "--status" => mode = Mode::Status,
             "--end" => mode = Mode::End,
+            "--server-info" => mode = Mode::ServerInfo,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -69,6 +74,10 @@ fn run() -> Result<()> {
     let user = User::current()?;
     let unit = unit_name(&user.name);
     match mode {
+        Mode::ServerInfo => {
+            print!("{}", entanglement_server::systems::ServerInfo::check().to_text());
+            Ok(())
+        }
         Mode::Status => {
             match Record::read(&user.name).filter(|r| r.alive()) {
                 Some(r) => println!(

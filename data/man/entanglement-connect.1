@@ -9,7 +9,7 @@ entanglement-connect \- start or join your Entanglement desktop session
 .IR W x H ]
 .br
 .B entanglement-connect
-.BR \-\-socket\-path " | " \-\-status " | " \-\-end
+.BR \-\-socket\-path " | " \-\-status " | " \-\-end " | " \-\-server\-info
 .SH DESCRIPTION
 Run over SSH, by the Entanglement client or the web access service, on
 the server. It starts the user's GNOME or KDE Plasma session on the
@@ -48,6 +48,15 @@ Show your session.
 .TP
 .B \-\-end
 Log out of your session. Applications in it are closed.
+.TP
+.B \-\-server\-info
+Print what this server offers, as
+.I key = value
+lines: its system, Entanglement's version, the default desktop, whether
+each desktop can be used (and if not, why), H.264 and web access. It
+only reads a few files and starts no session. The Entanglement client
+asks for it after connecting and keeps it, to offer only the desktops
+that work on the server.
 .SH FILES
 .TP
 .I /etc/entanglement/entanglement.conf

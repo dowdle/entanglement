@@ -152,12 +152,9 @@ fn run(name: &str) -> Result<()> {
     let request = read_user_file(&Request::file(&user.runtime_dir()), user.uid).map(|t| Request::parse(&t)).unwrap_or_default();
     let desktop = request.desktop.unwrap_or(cfg.desktop);
     let (width, height) = request.size.unwrap_or(cfg.size);
-    if desktop == Desktop::Plasma
-        && let Some(v) = entanglement_server::plasma_unsupported()
-    {
-        bail!(
-            "KDE Plasma {v} cannot be shared (its KWin sends no picture of a screen with no display); Entanglement needs Plasma 6 or GNOME"
-        );
+    let check = entanglement_server::systems::DesktopInfo::check(desktop);
+    if !check.usable {
+        bail!("{}", check.note);
     }
 
     // SIGTERM (systemctl stop) is handled in the main loop; block it from
