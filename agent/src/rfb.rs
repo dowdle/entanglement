@@ -40,6 +40,7 @@
 //! sends its capabilities, says when the session copied text, and gives it
 //! when asked; the viewer does the same), the old cut text otherwise.
 
+use crate::traffic::{Counted, In, Out, Traffic, peer_pid};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
@@ -210,6 +211,9 @@ pub struct Server {
     pub input: Arc<dyn Input>,
     pub name: String,
     pub viewers: Arc<Viewers>,
+    /// The agent's folder in the runtime directory (its socket's): what
+    /// connections use goes in `traffic/` there.
+    pub dir: std::path::PathBuf,
     /// Changes the screen size when a viewer asks; None: the size is fixed.
     pub resize: Option<Arc<dyn Resize>>,
     /// What the session's speakers play.
@@ -290,6 +294,11 @@ impl Viewers {
             s.scale = percent;
             self.write(&s);
         }
+    }
+
+    /// The scale a viewer set, in percent.
+    pub fn scale(&self) -> Option<u16> {
+        self.state.lock().unwrap().scale
     }
 
     fn write(&self, s: &ViewersState) {
@@ -391,7 +400,9 @@ fn handle(mut conn: UnixStream, server: &Server) -> Result<()> {
     }
     eprintln!("viewer connected");
     server.viewers.change(1);
-    let r = serve_viewer(conn, server, &frame);
+    let traffic = Arc::new(Traffic::new(&server.dir, peer_pid(&conn)));
+    let r = serve_viewer(conn, server, &frame, &traffic);
+    traffic.write(true);
     server.viewers.change(-1);
     if r.is_ok() {
         eprintln!("viewer disconnected");
@@ -399,7 +410,7 @@ fn handle(mut conn: UnixStream, server: &Server) -> Result<()> {
     r
 }
 
-fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> {
+fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame, traffic: &Arc<Traffic>) -> Result<()> {
     let shared = Arc::new(Mutex::new(Shared {
         format: PixelFormat::NATIVE,
         encodings: vec![ENC_RAW],
@@ -425,13 +436,15 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> 
         let sound = server.sound.clone();
         let clipboard = server.clipboard.clone();
         let pieces = sound.listen();
+        let traffic = traffic.clone();
         std::thread::Builder::new()
             .name("viewer-extras".into())
-            .spawn(move || send_extras(&pieces, &sound, &clipboard, viewer, &shared, &writer))?
+            .spawn(move || send_extras(&pieces, &sound, &clipboard, viewer, &shared, &writer, &traffic))?
     };
 
     let shares = {
         let writer = writer.clone();
+        let traffic = traffic.clone();
         Shares::new(move |m| {
             let (op, id, flag, data) = match m {
                 ToViewer::Data(id, d) => (ENT_FILE_DATA, id, 0, d),
@@ -441,6 +454,7 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> 
             msg.extend_from_slice(&[MSG_ENT, op, id, flag]);
             msg.extend_from_slice(&(data.len() as u32).to_be_bytes());
             msg.extend_from_slice(&data);
+            traffic.sent(Out::Files, msg.len());
             let _ = writer.lock().unwrap().write_all(&msg);
         })
     };
@@ -459,6 +473,7 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> 
             writer: writer.clone(),
             viewer,
             viewers: server.viewers.clone(),
+            traffic: traffic.clone(),
         };
         std::thread::Builder::new().name("viewer-in".into()).spawn(move || {
             let mut vnc = VncInput::default();
@@ -471,7 +486,7 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame) -> Result<()> 
         })?
     };
 
-    let result = send_updates(&writer, &shared, server, frame.width, frame.height);
+    let result = send_updates(&writer, &shared, server, frame.width, frame.height, traffic);
     let _ = conn.shutdown(std::net::Shutdown::Both);
     let read_result = reader.join().unwrap_or(Ok(()));
     let _ = extras.join();
@@ -525,10 +540,14 @@ struct ViewerContext {
     viewer: u64,
     shares: Arc<Shares>,
     viewers: Arc<Viewers>,
+    traffic: Arc<Traffic>,
 }
 
-fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, vnc: &mut VncInput) -> Result<()> {
+fn read_messages(conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, vnc: &mut VncInput) -> Result<()> {
     let (frames, input, resize, sound) = (&*ctx.frames, &*ctx.input, ctx.resize.as_deref(), &*ctx.sound);
+    let mut conn = Counted { inner: conn, count: 0 };
+    // What the last message was, and the count before it.
+    let (mut class, mut counted) = (In::Other, 0);
     let mut kind = [0u8];
     // The microphone as Opus (made when it first comes).
     let mut mic_opus: Option<opus::Decoder> = None;
@@ -536,9 +555,16 @@ fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerConte
     let mut viewer_scale: Option<f64> = None;
     let mut mic_pcm = vec![0i16; 5760];
     loop {
+        ctx.traffic.received(class, (conn.count - counted) as usize);
+        counted = conn.count;
         if conn.read(&mut kind)? == 0 {
             return Ok(());
         }
+        class = match kind[0] {
+            4 | 5 => In::Input,
+            6 => In::Clipboard,
+            _ => In::Other,
+        };
         match kind[0] {
             0 => {
                 // SetPixelFormat
@@ -631,6 +657,11 @@ fn read_messages(mut conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerConte
                 let mut b = [0u8; 7];
                 conn.read_exact(&mut b)?;
                 let (op, id) = (b[0], b[1]);
+                class = match op {
+                    ENT_MIC_DATA | ENT_MIC_OPUS => In::Microphone,
+                    ENT_SHARE | ENT_SHARE_DATA | ENT_UNSHARE => In::Files,
+                    _ => In::Other,
+                };
                 let len = u32::from_be_bytes(b[3..7].try_into().unwrap()) as usize;
                 if len > 1 << 20 {
                     bail!("the viewer sent an Entanglement message too large");
@@ -747,6 +778,7 @@ fn extended_clipboard(data: &[u8], shared: &Mutex<Shared>, ctx: &ViewerContext) 
         _ => None,
     };
     if let Some(m) = reply {
+        ctx.traffic.sent(Out::Clipboard, m.len());
         ctx.writer.lock().unwrap().write_all(&m)?;
     }
     Ok(())
@@ -762,6 +794,7 @@ fn send_extras(
     viewer: u64,
     shared: &Mutex<Shared>,
     writer: &Mutex<UnixStream>,
+    traffic: &Traffic,
 ) -> Result<()> {
     use std::sync::mpsc::RecvTimeoutError;
     let mut playing = false;
@@ -814,6 +847,7 @@ fn send_extras(
         }
         // The clipboard changed (not by this viewer): once the viewer has
         // said what it takes.
+        let clip_from = msg.len();
         let (serial, text, origin) = clip.for_viewers();
         if serial != clip_serial && known && (!ext || viewer_caps != 0) {
             clip_serial = serial;
@@ -831,6 +865,7 @@ fn send_extras(
                 }
             }
         }
+        let clip_bytes = msg.len() - clip_from;
         if piece.is_ok() {
             silent_since = Instant::now();
         }
@@ -841,6 +876,7 @@ fn send_extras(
             mic_asked = !mic_asked;
             msg.extend_from_slice(&[MSG_ENT, if mic_asked { ENT_MIC_START } else { ENT_MIC_STOP }, 0, 0]);
         }
+        let sound_from = msg.len();
         match piece {
             Ok(data) if on => {
                 if !playing {
@@ -870,12 +906,17 @@ fn send_extras(
             _ => {}
         }
         if !msg.is_empty() {
+            let sound_bytes = msg.len() - sound_from;
+            traffic.sent(Out::Sound, sound_bytes);
+            traffic.sent(Out::Clipboard, clip_bytes);
+            traffic.sent(Out::Other, msg.len() - sound_bytes - clip_bytes);
             writer.lock().unwrap().write_all(&msg)?;
         }
+        traffic.write(false);
     }
 }
 
-fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Server, mut width: usize, mut height: usize) -> Result<()> {
+fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Server, mut width: usize, mut height: usize, traffic: &Traffic) -> Result<()> {
     let mut zrle = zrle::Encoder::new();
     let mut video = Video::default();
     let mut sent: Option<Arc<Frame>> = None;
@@ -916,6 +957,7 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
                 out.clear();
                 out.extend_from_slice(&[0, 0, 0, 1]);
                 ext_size_rect(&mut out, 1, status, width, height);
+                traffic.sent(Out::Other, out.len());
                 writer.lock().unwrap().write_all(&out)?;
             }
             continue;
@@ -1080,6 +1122,8 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
             let kind = if h264_rect.is_some() { "H.264" } else if encoding == ENC_ZRLE { "ZRLE" } else { "raw" };
             eprintln!("update: {} areas, {pixels} pixels, {} bytes ({kind})", rects.len(), out.len());
         }
+        traffic.sent(Out::Picture, out.len());
+        traffic.update(h264_rect.is_some(), frame.width, frame.height, server.viewers.scale());
         writer.lock().unwrap().write_all(&out)?;
         sent = Some(frame);
     }
@@ -1240,6 +1284,7 @@ mod tests {
             input: log.clone(),
             name: "test".into(),
             viewers: Arc::new(Viewers::none()),
+            dir: std::env::temp_dir(),
             resize: None,
             sound: Default::default(),
             clipboard: Default::default(),
@@ -1325,6 +1370,7 @@ mod tests {
             input: Arc::new(NoInput),
             name: "t".into(),
             viewers: Arc::new(Viewers::none()),
+            dir: std::env::temp_dir(),
             resize: Some(Arc::new(Desk(frames.clone()))),
             sound: Default::default(),
             clipboard: Default::default(),
@@ -1389,6 +1435,7 @@ mod tests {
             input: Arc::new(NoInput),
             name: "t".into(),
             viewers: Arc::new(Viewers::none()),
+            dir: std::env::temp_dir(),
             resize: None,
             sound: Default::default(),
             clipboard: Default::default(),
@@ -1476,6 +1523,7 @@ mod tests {
             input: Arc::new(NoInput),
             name: "t".into(),
             viewers: Arc::new(Viewers::none()),
+            dir: std::env::temp_dir(),
             resize: None,
             sound: sound.clone(),
             clipboard: Default::default(),

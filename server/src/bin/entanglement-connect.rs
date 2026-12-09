@@ -121,6 +121,7 @@ fn run() -> Result<()> {
                     Err(e) => format!("error: {e:#}"),
                 };
                 (n.size_end, n.scale_end) = records::size_and_scale(&user);
+                n.traffic = final_traffic(&user);
                 let _ = n.write(&user);
             }
             ended.map(|_| ())
@@ -190,6 +191,22 @@ fn ensure_session(user: &User, unit: &str, request: &Request) -> Result<bool> {
 
 /// A connection's note for the records (written now; finished when it
 /// ends): where from, which viewer (ENTANGLEMENT_CLIENT), the desktop.
+/// What the agent counted for this connection: it writes its final
+/// numbers when it sees the connection close (soon after the relay ends).
+fn final_traffic(user: &User) -> std::collections::BTreeMap<String, String> {
+    let file = records::traffic_file(user, std::process::id());
+    let mut t = Default::default();
+    for _ in 0..20 {
+        t = records::parse_traffic(&fs::read_to_string(&file).unwrap_or_default());
+        if t.contains_key("final") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(&file);
+    t
+}
+
 fn start_note(user: &User, started: u64, new_session: bool) -> records::Note {
     let ssh_from = std::env::var("SSH_CONNECTION").ok().and_then(|c| c.split_whitespace().next().map(String::from));
     let local = |a: &str| a == "127.0.0.1" || a == "::1" || a == "::ffff:127.0.0.1";

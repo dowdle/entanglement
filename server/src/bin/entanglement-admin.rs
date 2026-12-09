@@ -16,6 +16,7 @@ Usage: entanglement-admin [list]
        entanglement-admin report [USER...]
        entanglement-admin history [--sessions] [OPTIONS]
        entanglement-admin usage [--by user|desktop|viewer] [OPTIONS]
+       entanglement-admin bandwidth [--by size|viewer|encoding|user] [OPTIONS]
 
   list         the sessions on this server: who, which desktop, since when,
                and whether anyone is connected (run as root to see that)
@@ -34,8 +35,14 @@ Usage: entanglement-admin [list]
                desktop, and how each ended. Needs connection_records = yes
                in the settings, and root.
   usage        connections and time per user (or per desktop or viewer)
+  bandwidth    the network connections used from the server to the viewer,
+               per session size (or per viewer, picture encoding or user):
+               the average while connected, the busiest ten seconds (of
+               the typical connection, and of the busiest one), the
+               busiest second, and the average from the viewer. Recorded
+               by servers from 0.1.10 on.
 
-Options of history and usage:
+Options of history, usage and bandwidth:
   --since DAY      from this day: YYYY-MM-DD, or this many days ago (30d;
                    0d is today); default: 30d
   --until DAY      up to the end of this day
@@ -86,7 +93,7 @@ fn run() -> Result<()> {
             }
             report(&args[1..])
         }
-        Some(cmd @ ("history" | "usage")) => records_report(cmd, &args[1..]),
+        Some(cmd @ ("history" | "usage" | "bandwidth")) => records_report(cmd, &args[1..]),
         Some("-h" | "--help") => {
             println!("{USAGE}");
             Ok(())
@@ -236,7 +243,8 @@ fn parse_when(s: &str, now: u64, end: bool) -> Result<u64> {
 }
 
 fn parse_query(cmd: &str, args: &[String], today_now: u64) -> Result<Query> {
-    let mut q = Query { since: parse_when("30d", today_now, false)?, until: u64::MAX, user: None, format: "text".into(), sessions: false, by: "user".into() };
+    let by = if cmd == "bandwidth" { "size" } else { "user" };
+    let mut q = Query { since: parse_when("30d", today_now, false)?, until: u64::MAX, user: None, format: "text".into(), sessions: false, by: by.into() };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().with_context(|| format!("{name} needs a value"));
@@ -255,6 +263,12 @@ fn parse_query(cmd: &str, args: &[String], today_now: u64) -> Result<Query> {
                 q.by = value("--by")?;
                 if !["user", "desktop", "viewer"].contains(&q.by.as_str()) {
                     bail!("--by is user, desktop or viewer");
+                }
+            }
+            "--by" if cmd == "bandwidth" => {
+                q.by = value("--by")?;
+                if !["size", "viewer", "encoding", "user"].contains(&q.by.as_str()) {
+                    bail!("--by is size, viewer, encoding or user");
                 }
             }
             _ => bail!("unknown option {a}\n\n{USAGE}"),
@@ -314,7 +328,7 @@ fn history_rows(rows: &[&Value], sessions: bool) -> Vec<Vec<String>> {
             ]);
         }
     } else {
-        out.push(["started", "duration", "user", "viewer", "from", "desktop", "session", "size", "ended by"].map(String::from).to_vec());
+        out.push(["started", "duration", "user", "viewer", "from", "desktop", "session", "size", "data", "ended by"].map(String::from).to_vec());
         for r in rows {
             let size = match (s(r, "size_end"), s(r, "scale_end")) {
                 (sz, sc) if !sz.is_empty() && !sc.is_empty() => format!("{sz} at {sc} %"),
@@ -329,6 +343,7 @@ fn history_rows(rows: &[&Value], sessions: bool) -> Vec<Vec<String>> {
                 s(r, "desktop"),
                 if r["new_session"] == true { "new".into() } else { "rejoined".into() },
                 size,
+                if r.get("out_picture").is_some() { bytes_text(total(r, "out_") + total(r, "in_")) } else { String::new() },
                 s(r, "ended_by"),
             ]);
         }
@@ -390,7 +405,11 @@ fn records_report(cmd: &str, args: &[String]) -> Result<()> {
     }
     let rows = select(&all, &q);
     if q.format == "json" {
-        let out: Value = if cmd == "usage" {
+        let out: Value = if cmd == "bandwidth" {
+            json!(bandwidth_groups(&rows, &q.by).into_iter().map(|(k, g)| json!({q.by.as_str(): k, "connections": g.connections,
+                "seconds": g.seconds, "bytes_out": g.bytes_out, "bytes_in": g.bytes_in, "peak_out": g.peak_out, "peak_in": g.peak_in,
+                "typical_busy_out": g.typical_busy_out(), "most_busy_out": g.most_busy_out()})).collect::<Vec<_>>())
+        } else if cmd == "usage" {
             let table = usage_rows(&rows, &q.by);
             json!(table[1..].iter().map(|r| json!({q.by.as_str(): r[0], "connections": r[1].parse::<u64>().unwrap_or(0),
                 "seconds": rows.iter().filter(|x| usage_key(x, &q.by) == r[0]).map(|x| x["seconds"].as_u64().unwrap_or(0)).sum::<u64>()})).collect::<Vec<_>>())
@@ -407,9 +426,120 @@ fn records_report(cmd: &str, args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    let table = if cmd == "usage" { usage_rows(&rows, &q.by) } else { history_rows(&rows, q.sessions) };
+    let table = match cmd {
+        "usage" => usage_rows(&rows, &q.by),
+        "bandwidth" => {
+            let t = bandwidth_rows(&rows, &q.by);
+            if t.len() == 1 && q.format == "text" {
+                println!("None of these connections has bandwidth figures: they are recorded by servers from 0.1.10 on.");
+                return Ok(());
+            }
+            t
+        }
+        _ => history_rows(&rows, q.sessions),
+    };
     print_rows(&table, &q.format);
     Ok(())
+}
+
+/// The sum of a record's numbers whose names start with `prefix`
+/// (`out_`, `in_`).
+fn total(r: &Value, prefix: &str) -> u64 {
+    r.as_object().map_or(0, |o| o.iter().filter(|(k, _)| k.starts_with(prefix)).filter_map(|(_, v)| v.as_u64()).sum())
+}
+
+fn bytes_text(b: u64) -> String {
+    match b {
+        b if b < 1000 => format!("{b} B"),
+        b if b < 1_000_000 => format!("{:.0} kB", b as f64 / 1e3),
+        b if b < 1_000_000_000 => format!("{:.1} MB", b as f64 / 1e6),
+        b => format!("{:.2} GB", b as f64 / 1e9),
+    }
+}
+
+/// Bytes per second as a network rate.
+fn rate_text(bytes_per_second: f64) -> String {
+    let bits = bytes_per_second * 8.0;
+    match bits {
+        b if b < 10e3 => format!("{:.1} kbit/s", b / 1e3),
+        b if b < 1e6 => format!("{:.0} kbit/s", b / 1e3),
+        b => format!("{:.1} Mbit/s", b / 1e6),
+    }
+}
+
+#[derive(Default)]
+struct Group {
+    connections: u64,
+    seconds: u64,
+    bytes_out: u64,
+    bytes_in: u64,
+    peak_out: u64,
+    peak_in: u64,
+    /// The busiest ten seconds out (bytes in them), each connection's.
+    busy_out: Vec<u64>,
+}
+
+impl Group {
+    /// The middle connection's busiest ten seconds (bytes per second):
+    /// what a connection typically needs when busy.
+    fn typical_busy_out(&self) -> u64 {
+        let mut p = self.busy_out.clone();
+        p.sort_unstable();
+        p.get(p.len().saturating_sub(1) / 2).copied().unwrap_or(0) / 10
+    }
+
+    /// The busiest ten seconds of any connection (bytes per second).
+    fn most_busy_out(&self) -> u64 {
+        self.busy_out.iter().max().copied().unwrap_or(0) / 10
+    }
+}
+
+/// Connections with bandwidth figures, grouped.
+fn bandwidth_groups(rows: &[&Value], by: &str) -> std::collections::BTreeMap<String, Group> {
+    let mut groups: std::collections::BTreeMap<String, Group> = Default::default();
+    for r in rows.iter().filter(|r| r.get("out_picture").is_some()) {
+        let key = match by {
+            "size" => {
+                let size = r["size_end"].as_str().unwrap_or("?");
+                match r["scale_end"].as_str() {
+                    Some(sc) if sc != "100" => format!("{size} at {sc} %"),
+                    _ => size.to_string(),
+                }
+            }
+            "encoding" => if r["h264_updates"].as_u64().unwrap_or(0) > 0 { "H.264" } else { "ZRLE" }.to_string(),
+            k => usage_key(r, k),
+        };
+        let g = groups.entry(key).or_default();
+        let peak = r["peak_out"].as_u64().unwrap_or(0);
+        // Records from before peak10_out: the busiest second instead.
+        let busy = r["peak10_out"].as_u64().unwrap_or(peak * 10);
+        g.connections += 1;
+        g.seconds += r["seconds"].as_u64().unwrap_or(0);
+        g.bytes_out += total(r, "out_");
+        g.bytes_in += total(r, "in_");
+        g.peak_out = g.peak_out.max(peak);
+        g.peak_in = g.peak_in.max(r["peak_in"].as_u64().unwrap_or(0));
+        g.busy_out.push(busy);
+    }
+    groups
+}
+
+fn bandwidth_rows(rows: &[&Value], by: &str) -> Vec<Vec<String>> {
+    let mut out = vec![[by, "connections", "time", "average", "busy (typical)", "busy (most)", "peak", "in (average)"].map(String::from).to_vec()];
+    for (k, g) in bandwidth_groups(rows, by) {
+        let secs = g.seconds.max(1) as f64;
+        out.push(vec![
+            k,
+            g.connections.to_string(),
+            duration(g.seconds),
+            rate_text(g.bytes_out as f64 / secs),
+            rate_text(g.typical_busy_out() as f64),
+            rate_text(g.most_busy_out() as f64),
+            rate_text(g.peak_out as f64),
+            rate_text(g.bytes_in as f64 / secs),
+        ]);
+    }
+    out
 }
 
 fn usage_key(r: &Value, by: &str) -> String {
@@ -476,5 +606,36 @@ mod tests {
         let v = usage_rows(&sel, "viewer");
         assert_eq!(v.iter().skip(1).map(|r| r[0].as_str()).collect::<Vec<_>>(), ["VNC viewer", "client", "web"]);
         assert_eq!(duration(59), "59 s");
+        // No bandwidth figures yet: blank, and left out of bandwidth.
+        assert_eq!(h[1][8], "");
+        assert_eq!(bandwidth_rows(&sel, "size").len(), 1);
+    }
+
+    #[test]
+    fn bandwidth() {
+        let mut a = conn("alice", 1000, 100, "client", "gnome");
+        let o = a.as_object_mut().unwrap();
+        for (k, v) in [("out_picture", 1_000_000), ("out_sound", 250_000), ("in_input", 12_500), ("peak_out", 500_000), ("peak10_out", 2_500_000), ("peak_in", 2000), ("h264_updates", 9)] {
+            o.insert(k.into(), json!(v));
+        }
+        o.insert("size_end".into(), json!("1920x1080"));
+        o.insert("scale_end".into(), json!("150"));
+        let mut b = conn("bob", 2000, 50, "web", "gnome");
+        let o = b.as_object_mut().unwrap();
+        for (k, v) in [("out_picture", 100_000), ("peak_out", 10_000), ("h264_updates", 0)] {
+            o.insert(k.into(), json!(v));
+        }
+        o.insert("size_end".into(), json!("1280x800"));
+        let all = [a, b];
+        let sel: Vec<&Value> = all.iter().collect();
+        let t = bandwidth_rows(&sel, "size");
+        assert_eq!(t[1][0], "1280x800");
+        assert_eq!(t[2][..], ["1920x1080 at 150 %", "1", "1 min", "100 kbit/s", "2.0 Mbit/s", "2.0 Mbit/s", "4.0 Mbit/s", "1.0 kbit/s"].map(String::from));
+        // bob's record has no peak10_out: his busiest second stands in.
+        assert_eq!(t[1][4], "80 kbit/s");
+        let e = bandwidth_rows(&sel, "encoding");
+        assert_eq!((e[1][0].as_str(), e[2][0].as_str()), ("H.264", "ZRLE"));
+        assert_eq!(history_rows(&sel, false)[1][8], "1.3 MB");
+        assert_eq!((bytes_text(999), rate_text(125_000.0)), ("999 B".to_string(), "1.0 Mbit/s".to_string()));
     }
 }

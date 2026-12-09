@@ -761,7 +761,29 @@ alice  41           62 h 10 min  1 h 31 min  2026-12-08 13:40
 bob    12           9 h 05 min   45 min      2026-12-07 16:02
 ```
 
-`--by desktop` or `--by viewer` groups them differently; `--since` and
+`--by desktop` or `--by viewer` groups them differently.
+
+**Bandwidth** shows the network the connections used, to plan a
+server's network:
+
+```
+$ sudo entanglement-admin bandwidth
+size                connections  time         average     busy (typical)  busy (most)  peak         in (average)
+------------------  -----------  -----------  ----------  --------------  -----------  -----------  ------------
+1280x800            14           11 h 20 min  310 kbit/s  2.1 Mbit/s      5.8 Mbit/s   16.2 Mbit/s  1.9 kbit/s
+1920x1080 at 150 %  9            8 h 05 min   540 kbit/s  3.6 Mbit/s      9.4 Mbit/s   24.0 Mbit/s  2.4 kbit/s
+```
+
+The figures are from the server to the viewer, except the last column.
+**Average** is over the whole time connected (mostly idle time, when
+almost nothing is sent). **Busy** is a connection's busiest ten seconds:
+**typical** for the middle connection, **most** for the busiest one; it
+is what to plan for when several people are busy at once. **Peak** is the
+busiest single second, usually the first picture after connecting.
+`--by viewer`, `--by encoding` (H.264 or ZRLE) or `--by user` groups them
+differently. Servers record these figures from 0.1.10 on.
+
+All three take the same options: `--since` and
 `--until` take a day (`2026-11-01`) or a number of days ago (`7d`; `0d`
 is today);
 `--user` shows one person's; `--format csv` or `--format json` is for
@@ -786,7 +808,10 @@ keeps, for each connection:
 - your user name, when you connected and disconnected, and the address
   you connected from;
 - the desktop, whether the connection started your session or rejoined
-  it, and the session's screen size and scale at the start and end;
+  it, and the session's screen sizes and scales;
+- how much data went each way, by kind (picture, sound, clipboard,
+  files, keyboard and mouse, microphone), how many pictures were sent and
+  how many as H.264 video, and the busiest moments;
 - how the connection ended;
 - with the Entanglement client: its version and your computer's system
   (such as "Fedora Linux 45");

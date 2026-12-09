@@ -252,6 +252,7 @@ fn run(name: &str) -> Result<()> {
     // Connection notes and a logout request left from an earlier session.
     let _ = fs::remove_dir_all(records::notes_dir(&user));
     let _ = fs::remove_file(records::end_requested_file(&user));
+    let _ = fs::remove_dir_all(records::traffic_file(&user, 0).parent().unwrap());
     record.state = "running".into();
     record.write()?;
     eprintln!("session {} running", record.session);
@@ -364,6 +365,7 @@ fn run(name: &str) -> Result<()> {
     }
     let _ = fs::remove_dir_all(records::notes_dir(&user));
     let _ = fs::remove_file(records::end_requested_file(&user));
+    let _ = fs::remove_dir_all(records::traffic_file(&user, 0).parent().unwrap());
     drop(pam);
     let _ = fs::remove_file(Record::path(&user.name));
     eprintln!("session ended");
@@ -411,12 +413,20 @@ fn collect_notes(user: &User, record: &Record, cfg: &Config, end: Option<(u64, &
             (false, _, None) if gone => (now(), "disconnected (the connection was lost)".to_string()),
             (false, _, None) => continue,
         };
+        let traffic = records::traffic_file(user, note.pid);
         if cfg.connection_records {
             let mut n = note.clone();
             (n.ended, n.ended_by) = (when, why.clone());
+            // The connection was lost: what the agent counted last.
+            if n.traffic.is_empty()
+                && let Some(t) = read_user_file(&traffic, user.uid)
+            {
+                n.traffic = records::parse_traffic(&t);
+            }
             out.push(n.record(&user.name, &record.session, when, &why));
         }
         let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&traffic);
     }
     if let Err(e) = records::append(&out, cfg.connection_records_days) {
         eprintln!("connection records: {e:#}");

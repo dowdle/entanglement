@@ -23,6 +23,11 @@ entanglement-admin \- list and end Entanglement desktop sessions, and report on 
 .RB [ \-\-by
 .IR user | desktop | viewer ]
 .RI [ OPTIONS ]
+.br
+.B entanglement-admin bandwidth
+.RB [ \-\-by
+.IR size | viewer | encoding | user ]
+.RI [ OPTIONS ]
 .SH DESCRIPTION
 .TP
 .B list
@@ -72,7 +77,7 @@ The connections recorded, newest last: when each started, how long it
 lasted, the user, the viewer (the Entanglement client and its version, a
 web browser, or another VNC viewer), the address it came from, the
 desktop, whether it started a new session or rejoined one, the session's
-size and scale when it ended, and how it ended (disconnected, logged out,
+size and scale when it ended, the data it moved, and how it ended (disconnected, logged out,
 ended by the administrator or the system, nobody connected for the
 timeout, or an error). With
 .BR \-\-sessions ,
@@ -88,11 +93,22 @@ and root.
 For each user (or desktop or viewer, with
 .BR \-\-by ):
 the connections, their total and average time, and the last one.
+.TP
+.B bandwidth
+The network the connections used, for planning: for each session size
+(or viewer, picture encoding or user, with
+.BR \-\-by ):
+the connections and their time; from the server to the viewer, the
+average while connected, the busiest ten seconds of the typical (middle)
+connection and of the busiest one, and the busiest single second (the
+first picture often fills it); and the average from the viewer to the
+server. Servers record these from 0.1.10 on; older records are left out.
 .PP
 Options of
-.B history
+.BR history ,
+.B usage
 and
-.BR usage :
+.BR bandwidth :
 .TP
 .BI \-\-since " DAY"
 From the start of this day:

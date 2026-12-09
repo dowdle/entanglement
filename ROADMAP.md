@@ -739,30 +739,52 @@ kept 90 days (`connection_records_days`, 0: until deleted).
   and scale used during a connection, and whether the microphone and
   H.264 were actually used.
 
-## 10. Bandwidth and connection quality — not started
+## 10. Bandwidth and connection quality — in progress
 How much network a connection uses, to plan for it, and making slow
-connections feel quicker.
-- From stage 9: record in the connection records every size and scale a
-  connection used, and whether the microphone and H.264 were used.
-- Measure per connection: bytes sent and received, split by picture,
-  sound, clipboard and files; frames per second; the picture encoding
-  (H.264 or ZRLE); the session size and scale. Kept with the connection
-  record (stage 9) as averages and peaks.
-- Planning figures: average and peak bandwidth by session size (for
-  example 1280×800, 1920×1080, 2560×1440) and by kind of use (office work,
-  web browsing, video), measured in the test VMs with repeatable
-  workloads; an `entanglement-admin` report of what real connections used;
-  a table in the User's Guide for sizing a server's network.
-- Connection quality: round-trip time and throughput per connection (for
-  example with RFB's Fence and ContinuousUpdates extensions, WebSocket
-  ping/pong in the web page, TCP statistics from the kernel), shown in the
-  client and on the web page and kept in the records.
-- Slow connections: find out what helps interactivity most and let it
-  adjust by itself as the measured quality changes (with a manual
-  override in the client and the web page): a lower H.264 bit rate or
-  frame rate, a lossy encoding instead of ZRLE where H.264 is missing
-  (EL10), fewer frames while the network is backed up instead of queuing
-  them, a lower Opus bit rate for sound.
+connections feel quicker. In four parts:
+
+### 10.1 Measuring each connection — done 2026-12-09 (not released yet)
+- The agent counts each viewer's bytes by kind (out: picture, sound,
+  clipboard, files, other; in: keyboard and mouse, microphone, clipboard,
+  files, other), its picture updates and how many were H.264, the busiest
+  second each way, the busiest ten seconds out (steadier: the first
+  picture fills a second), and every size and scale it used.
+- It knows which entanglement-connect is at the other end (SO_PEERCRED)
+  and keeps numbers only when that connection has a record note (records
+  on), in `$XDG_RUNTIME_DIR/entanglement/traffic/PID` (every 10 s, and
+  `final = yes` when the viewer goes). entanglement-connect folds them
+  into its note; for a lost connection the session runner uses the last
+  ones. They go into the connection record (`out_*`, `in_*`, `updates`,
+  `h264_updates`, `peak_out`, `peak_in`, `peak10_out`, `sizes`), which
+  also answers stage 9's leftovers: every size and scale used, and
+  whether the microphone (`in_microphone`) and H.264 were used.
+- `entanglement-admin history` has a data column; `entanglement-admin
+  bandwidth [--by size|viewer|encoding|user]`: average, busy (typical
+  and most) and peak rates. Man pages, settings file and the User's
+  Guide (8.5, 8.6) say so.
+- Tested in the Fedora VM: client (H.264), VNC viewer (ZRLE); no SELinux
+  denials. First figures: an idle-ish GNOME session at 1214×726 over the
+  client averaged 1.8 Mbit/s with its busiest ten seconds at 3.6 Mbit/s.
+
+### 10.2 Planning figures — not started
+- Repeatable workloads in the test VMs (office work: typing and
+  scrolling a document; web browsing; video playing), at 1280×800,
+  1920×1080 and 2560×1440, with H.264 and with ZRLE, measured with 10.1.
+- A table in the User's Guide for sizing a server's network.
+
+### 10.3 Connection quality — not started
+- Round-trip time and throughput per connection (for example with RFB's
+  Fence and ContinuousUpdates extensions, WebSocket ping/pong in the web
+  page, TCP statistics from the kernel), shown in the client and on the
+  web page and kept in the records.
+
+### 10.4 Slow connections — not started
+- Find out what helps interactivity most and let it adjust by itself as
+  the measured quality changes (with a manual override in the client and
+  the web page): a lower H.264 bit rate or frame rate, a lossy encoding
+  instead of ZRLE where H.264 is missing (EL10), fewer frames while the
+  network is backed up instead of queuing them, a lower Opus bit rate for
+  sound.
 - Test on slowed-down links (tc netem: limited bandwidth, delay, loss)
   between the VMs and the host.
 

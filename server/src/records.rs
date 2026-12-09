@@ -69,6 +69,51 @@ pub fn client_value(fields: &[(&str, &str)]) -> String {
 
 // ------------------------------------------------------------ notes
 
+/// What the agent counted for a connection (stage 10): numbers, kept in
+/// the records under these names.
+pub const TRAFFIC_NUMBERS: [&str; 16] = [
+    "out_picture",
+    "out_sound",
+    "out_clipboard",
+    "out_files",
+    "out_other",
+    "in_input",
+    "in_microphone",
+    "in_clipboard",
+    "in_files",
+    "in_other",
+    "updates",
+    "h264_updates",
+    "peak_out",
+    "peak_in",
+    "peak10_out",
+    "seconds",
+];
+
+/// The agent's counts for entanglement-connect `pid`'s connection.
+pub fn traffic_file(user: &User, pid: u32) -> PathBuf {
+    user.runtime_dir().join(format!("entanglement/traffic/{pid}"))
+}
+
+/// The counts in a traffic file's text: the known numbers, `sizes`
+/// (`WxH@PERCENT ...`, at most 20) and `final`.
+pub fn parse_traffic(text: &str) -> BTreeMap<String, String> {
+    let k = parse_keys(text);
+    let mut t: BTreeMap<String, String> =
+        TRAFFIC_NUMBERS.iter().filter_map(|n| Some((n.to_string(), k.get(*n)?.trim().parse::<u64>().ok()?.to_string()))).collect();
+    if let Some(sizes) = k.get("sizes") {
+        let ok = |s: &&str| s.len() <= 16 && s.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == '@');
+        let sizes: Vec<&str> = sizes.split_whitespace().filter(ok).take(20).collect();
+        if !sizes.is_empty() {
+            t.insert("sizes".into(), sizes.join(" "));
+        }
+    }
+    if k.get("final").is_some_and(|v| v == "yes") {
+        t.insert("final".into(), "yes".into());
+    }
+    t
+}
+
 pub fn notes_dir(user: &User) -> PathBuf {
     user.runtime_dir().join("entanglement/connections")
 }
@@ -96,6 +141,8 @@ pub struct Note {
     /// disconnected, session (the session's side closed), or error: WHY
     pub ended_by: String,
     pub client: BTreeMap<String, String>,
+    /// What the agent counted (see `parse_traffic`).
+    pub traffic: BTreeMap<String, String>,
 }
 
 impl Note {
@@ -116,6 +163,9 @@ impl Note {
         );
         for (k, v) in &self.client {
             t.push_str(&format!("client.{k} = {}\n", clean(v)));
+        }
+        for (k, v) in &self.traffic {
+            t.push_str(&format!("traffic.{k} = {v}\n"));
         }
         t
     }
@@ -140,6 +190,9 @@ impl Note {
                 .filter_map(|(key, v)| Some((key.strip_prefix("client.")?.to_string(), clean(v))))
                 .filter(|(key, v)| CLIENT_KEYS.contains(&key.as_str()) && !v.is_empty())
                 .collect(),
+            traffic: parse_traffic(
+                &k.iter().filter_map(|(key, v)| Some(format!("{} = {v}\n", key.strip_prefix("traffic.")?))).collect::<String>(),
+            ),
         }
     }
 
@@ -188,6 +241,19 @@ impl Note {
         for (k, v) in &self.client {
             if k != "viewer" {
                 r.insert(format!("client_{k}"), json!(v));
+            }
+        }
+        // What the connection used: the agent's seconds are its own
+        // (from the handshake), so they are not kept.
+        for (k, v) in &self.traffic {
+            match k.as_str() {
+                "sizes" => {
+                    r.insert("sizes".into(), json!(v.split(' ').collect::<Vec<_>>()));
+                }
+                "final" | "seconds" => {}
+                _ => {
+                    r.insert(k.clone(), json!(v.parse::<u64>().unwrap_or(0)));
+                }
             }
         }
         Value::Object(r)
@@ -302,14 +368,19 @@ mod tests {
             size_start: "1920x1080".into(),
             scale_start: "150".into(),
             client: parse_client("viewer=web;browser=Firefox 140;h264=yes"),
+            traffic: parse_traffic("out_picture = 123456\nin_input = 99\nbogus = 1\npeak_out = x\nsizes = 1280x800@100 1920x1080@150 rm;-rf\nfinal = yes\n"),
             ..Default::default()
         };
+        assert_eq!(n.traffic.len(), 4);
         assert_eq!(Note::parse(&n.to_text()), n);
         // Still open: the session's end is used.
         let r = n.record("alice", "c3", 1600, "logged out from the desktop");
         assert_eq!((r["viewer"].as_str(), r["seconds"].as_u64(), r["ended_by"].as_str()), (Some("web"), Some(600), Some("logged out from the desktop")));
         assert_eq!(r["client_browser"], "Firefox 140");
         assert!(r.get("size_end").is_none());
+        assert_eq!((r["out_picture"].as_u64(), r["in_input"].as_u64()), (Some(123456), Some(99)));
+        assert_eq!(r["sizes"], json!(["1280x800@100", "1920x1080@150"]));
+        assert!(r.get("final").is_none() && r.get("peak_out").is_none());
         n.ended = 1300;
         n.ended_by = "disconnected".into();
         let r = n.record("alice", "c3", 1600, "x");

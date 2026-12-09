@@ -16,6 +16,7 @@ mod keymap;
 mod layout;
 mod pixel;
 mod rfb;
+mod traffic;
 mod zrle;
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -169,6 +170,7 @@ fn run() -> Result<()> {
         input,
         name: format!("{user}@{} (Entanglement)", host.trim()),
         viewers: Arc::new(rfb::Viewers::new(o.socket.with_file_name("viewers"))),
+        dir: o.socket.parent().map(Into::into).unwrap_or_default(),
         resize,
         sound,
         clipboard: clip,
