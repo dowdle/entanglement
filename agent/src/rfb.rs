@@ -1020,7 +1020,7 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
         }
         // Moving pictures: the screen in H.264 (an even size), and the odd
         // column or row, if any, in ZRLE.
-        let mut h264_rect: Option<(usize, usize, Vec<u8>, u32)> = None;
+        let mut h264_rect: Option<(usize, usize, Vec<Vec<u8>>, u32)> = None;
         if video.on && !rects.is_empty() {
             let (w, h) = (frame.width & !1, frame.height & !1);
             if video.encoder.as_ref().is_none_or(|e| (e.width, e.height) != (w, h)) {
@@ -1036,11 +1036,11 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
             }
             if let Some(enc) = &mut video.encoder {
                 match enc.encode(&frame, w, h) {
-                    Ok(au) => {
+                    Ok(aus) => {
                         // 1: the viewer starts this rectangle's decoder afresh.
                         let flags = if enc.fresh { 1 } else { 0 };
                         enc.fresh = false;
-                        h264_rect = Some((w, h, au, flags));
+                        h264_rect = Some((w, h, aus, flags));
                         rects.clear();
                         if frame.width > w {
                             rects.push((w, 0, 1, frame.height));
@@ -1067,7 +1067,7 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
 
         out.clear();
         out.extend_from_slice(&[0, 0]);
-        let count = rects.len() + h264_rect.is_some() as usize + size_rect as usize + shape_due as usize + offer_sound as usize + offer_mic as usize;
+        let count = rects.len() + h264_rect.as_ref().map_or(0, |r| r.2.len()) + size_rect as usize + shape_due as usize + offer_sound as usize + offer_mic as usize;
         out.extend_from_slice(&(count as u16).to_be_bytes());
         if offer_mic {
             rect_header(&mut out, 0, 0, frame.width, frame.height, ENC_ENT_MICROPHONE);
@@ -1095,12 +1095,15 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
                 s.resize_asked = None;
             }
         }
-        if let Some((w, h, au, flags)) = &h264_rect {
-            // Open H.264: length, flags, then the H.264 data.
-            rect_header(&mut out, 0, 0, *w, *h, ENC_OPEN_H264);
-            out.extend_from_slice(&(au.len() as u32).to_be_bytes());
-            out.extend_from_slice(&flags.to_be_bytes());
-            out.extend_from_slice(au);
+        if let Some((w, h, aus, flags)) = &h264_rect {
+            // Open H.264: length, flags, then the H.264 data; one access
+            // unit a rectangle, decoded in order.
+            for (i, au) in aus.iter().enumerate() {
+                rect_header(&mut out, 0, 0, *w, *h, ENC_OPEN_H264);
+                out.extend_from_slice(&(au.len() as u32).to_be_bytes());
+                out.extend_from_slice(&(if i == 0 { *flags } else { 0 }).to_be_bytes());
+                out.extend_from_slice(au);
+            }
         }
         for &(x, y, w, h) in &rects {
             rect_header(&mut out, x, y, w, h, encoding);

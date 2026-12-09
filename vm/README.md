@@ -145,3 +145,15 @@ no Entanglement.
 EL9 still has Xvfb and TigerVNC, so `view-test.sh` works there. There is no
 `magick` (ImageMagick 6): the VM has a `/usr/local/bin/magick` shim to
 `convert` for `rawvnc.py`. GNOME 40 has gedit, not GNOME Text Editor.
+
+## Bandwidth benchmark (stage 10.2)
+
+In the VM, as dev: `mkdir -p /tmp/bw`, copy `bwvnc.py`, `bw-setup.py`,
+`bw-run.sh` and `rawvnc.py` there, run `python3 bw-setup.py`, put the
+video at `/tmp/bw/bbb.webm` (Big Buck Bunny 480p VP9 from Wikimedia
+Commons), make alice's Firefox profile `/tmp/bw/ffprofile-alice` (owned by
+alice; a `user.js` turning off the welcome pages and session restore), then
+`bash bw-run.sh 60` (about 45 minutes). One JSON line per run in
+`/tmp/bw/results.jsonl`. Keep the VM otherwise idle while it runs (no
+builds): the numbers depend on its CPU. One run by hand:
+`python3 bwvnc.py --size 1920x1080 --h264 yes --workload office --seconds 60`.

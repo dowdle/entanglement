@@ -65,6 +65,11 @@ Recommends:     openssh-server
 Recommends:     fuse-sshfs
 Recommends:     gstreamer1-plugins-bad-free
 Recommends:     gstreamer1-plugin-openh264
+%if 0%{?rhel}
+# Enterprise Linux has no OpenH264: H.264 comes from x264 in RPM Fusion
+# (Free).
+Recommends:     gstreamer1-plugins-ugly
+%endif
 %{?selinux_requires}
 
 %description server
@@ -94,6 +99,10 @@ Recommends:     bubblewrap
 Recommends:     openssh-server
 Recommends:     gstreamer1-plugins-bad-free
 Recommends:     gstreamer1-plugin-openh264
+%if 0%{?rhel} >= 10
+# Decodes H.264 with RPM Fusion's ffmpeg-libs (EPEL's libavcodec cannot).
+Recommends:     gstreamer1-plugin-libav
+%endif
 
 %description client
 Connects to your desktop session on an Entanglement server over SSH, with

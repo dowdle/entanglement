@@ -122,6 +122,14 @@ KDE Plasma before 6.8 (6.3, in Debian 13) needs a GPU with 3D acceleration
 on the server: without one, KWin crashes when the screen is cast. Use GNOME
 there, or a newer Plasma.
 
+Enterprise Linux (9 and 10) has no H.264 of its own: video and
+scrolling go as ZRLE, which needs many times the bandwidth (stage 10.2
+measured 50 to 100 times as much for video). [RPM Fusion](https://rpmfusion.org)
+(Free) has it: with RPM Fusion and EPEL on, the server package brings x264
+(`gstreamer1-plugins-ugly`), and on an EL10 client computer
+`sudo dnf install --allowerasing ffmpeg-libs gstreamer1-plugin-libav`
+gives the client an H.264 decoder.
+
 Enterprise Linux 10 gets all three packages. Enterprise Linux 9 gets only
 the server and web access: the client needs GTK 4.16 and libadwaita 1.5
 (EL9 has 4.12 and 1.4). There only GNOME (40) works: KWin 5.27 casts no

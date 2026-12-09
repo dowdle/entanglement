@@ -766,11 +766,29 @@ connections feel quicker. In four parts:
   denials. First figures: an idle-ish GNOME session at 1214×726 over the
   client averaged 1.8 Mbit/s with its busiest ten seconds at 3.6 Mbit/s.
 
-### 10.2 Planning figures — not started
-- Repeatable workloads in the test VMs (office work: typing and
-  scrolling a document; web browsing; video playing), at 1280×800,
-  1920×1080 and 2560×1440, with H.264 and with ZRLE, measured with 10.1.
-- A table in the User's Guide for sizing a server's network.
+### 10.2 Planning figures — done 2026-12-09 (not released yet)
+- `vm/bwvnc.py`: a benchmark viewer that connects through
+  entanglement-connect (so records count it too), sets the size, asks
+  for every picture (a fast LAN viewer), runs a workload in the session
+  (systemd-run --user) and drives it with keys: idle, office (typing),
+  web (Firefox paging through local pages from `vm/bw-setup.py`), video
+  (Big Buck Bunny 480p VP9, CC-BY, in Firefox) and fullvideo (the same
+  full screen). `vm/bw-run.sh` runs all at 1280×800, 1920×1080 and
+  2560×1440 with H.264 and with ZRLE (60 s each).
+- Results (Fedora VM, OpenH264) in the User's Guide, 8.7, with how to
+  plan a server's network. H.264: office 0.14–0.26 Mbit/s average,
+  web 1.4–1.7, video 1.1–3.0; ZRLE: office 0.6–1.3, web 1.7–2.4, video
+  150–210 Mbit/s. The VM caps frame rates at 2560×1440 (web 6, full-screen
+  video 21 pictures a second).
+- Found on the way: x264 holds each picture back until the next (even
+  tuned for zero latency), so the agent's probe rejected it and EL never
+  had H.264. The probe now detects that and the encoder is nudged with a
+  copy of each picture (the copy's few bytes go out first next time).
+  Enterprise Linux gets x264 from RPM Fusion: the server package
+  recommends `gstreamer1-plugins-ugly` on EL9 and EL10, the EL10 client
+  `gstreamer1-plugin-libav` (with RPM Fusion's `ffmpeg-libs`); README and
+  User's Guide 4.1 and 4.3 say how. Tested on EL10: typing and video go
+  as H.264 (video at 1920×1080: 2.2 Mbit/s instead of about 200).
 
 ### 10.3 Connection quality — not started
 - Round-trip time and throughput per connection (for example with RFB's
@@ -782,11 +800,31 @@ connections feel quicker. In four parts:
 - Find out what helps interactivity most and let it adjust by itself as
   the measured quality changes (with a manual override in the client and
   the web page): a lower H.264 bit rate or frame rate, a lossy encoding
-  instead of ZRLE where H.264 is missing (EL10), fewer frames while the
+  instead of ZRLE where H.264 is missing (EL10 without RPM Fusion), fewer frames while the
   network is backed up instead of queuing them, a lower Opus bit rate for
   sound.
 - Test on slowed-down links (tc netem: limited bandwidth, delay, loss)
   between the VMs and the host.
+- x264 (Enterprise Linux, from RPM Fusion) sends 3–4 times what
+  OpenH264 does while typing (EL10: about 0.7 Mbit/s at 1920×1080 against
+  0.18 on Fedora); constant quality instead of a constant bit rate did not
+  change it. Find out why (OpenH264's screen-content mode? GNOME 49?).
+
+### 10.5 Royalty-free video: VP9, later AV1 — not started
+- VP9 as an Entanglement picture encoding (an extension, like sound):
+  libvpx's encoder and decoder are in every supported system's base
+  repositories (`gstreamer1-plugins-good`; checked on EL9, EL10, Fedora),
+  so Enterprise Linux servers get efficient video without RPM Fusion.
+  Used when the server has no H.264 encoder, or when the administrator
+  chooses it. The client decodes with GStreamer's `vp9dec`, the web page
+  with WebCodecs (Chrome, Edge, Firefox; Safari on most current Apple
+  hardware). Other VNC viewers keep H.264 or ZRLE.
+- Measure it against H.264 and ZRLE with the 10.2 benchmark (bandwidth,
+  frame rate, server CPU per session).
+- Later: AV1, best for screen content, for servers whose GPU encodes it
+  (VA-API on Intel Arc and newer AMD, NVENC on newer NVIDIA); too heavy in
+  software for many sessions. Browsers decode it (Safari only with AV1
+  hardware); the client with dav1d or aom.
 
 ## Open issues
 

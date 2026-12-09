@@ -170,6 +170,23 @@ sudo dnf install epel-release
 sudo dnf config-manager --set-enabled crb
 ```
 
+**On Enterprise Linux, turn on RPM Fusion too** (before installing
+the server), for H.264 video. EL9 and EL10 have no H.264 encoder of their
+own;
+without one, moving pictures (video, scrolling, dragging windows) go as
+ZRLE, which needs 50 to 100 times the network for video. RPM Fusion
+(Free) has x264; with it on, the server package installs it
+(`gstreamer1-plugins-ugly`):
+
+```
+sudo dnf install https://mirrors.rpmfusion.org/free/el/rpmfusion-free-release-$(rpm -E %rhel).noarch.rpm
+```
+
+If the server was installed before, add x264 afterwards with
+`sudo dnf install gstreamer1-plugins-ugly` (sessions started afterwards
+use it). `entanglement-connect --server-info` shows `h264 = yes` when the
+server has an encoder.
+
 The package manager also installs what Entanglement needs, such as
 PipeWire, and suggests the rest (sshfs for shared folders, video
 encoders).
@@ -252,6 +269,15 @@ sudo apt install ./entanglement-client_0.1.9-1_amd64.deb         # Debian
 
 There is no client for Enterprise Linux 9 (its GTK and libadwaita are
 too old): from there, use web access, or the client on another computer.
+
+On Enterprise Linux 10 the client decodes H.264 with RPM Fusion's
+ffmpeg libraries (EPEL's cannot): with EPEL and RPM Fusion on (4.1),
+
+```
+sudo dnf install --allowerasing ffmpeg-libs gstreamer1-plugin-libav
+```
+
+Without them the client still works, and the server sends ZRLE instead.
 
 **Entanglement** then appears among the computer's applications.
 
@@ -824,7 +850,61 @@ ended. Nothing you type, see or copy in the session is recorded. Records
 are deleted after 90 days unless the administrator chose otherwise. Ask
 your administrator whether they are on.
 
-### 8.7 Good to know
+### 8.7 Planning the network
+
+How much network each person needs depends mostly on what they do, much
+less on the screen size. These figures were measured in the test virtual
+machines (GNOME, a viewer on a fast network asking for every picture)
+with repeatable work, one minute each: **average** over the minute and,
+after the slash, the **busiest ten seconds**, in Mbit/s from the server
+to the viewer.
+
+With H.264 (the Entanglement client and web browsers, when the server
+has an encoder):
+
+| What the person does | 1280×800 | 1920×1080 | 2560×1440 |
+|---|---|---|---|
+| Nothing (a document open) | 0.01 / 0.03 | 0.01 / 0.05 | 0.01 / 0.01 |
+| Typing in a document | 0.14 / 0.32 | 0.18 / 0.29 | 0.26 / 0.43 |
+| Reading web pages (paging down) | 1.6 / 2.3 | 1.7 / 2.9 | 1.4 / 3.8 |
+| A video in the web browser | 1.4 / 2.0 | 1.3 / 1.9 | 1.1 / 1.5 |
+| A video on the whole screen | 1.9 / 2.6 | 3.0 / 4.2 | 3.0 / 4.7 |
+
+Without H.264 (ZRLE only: other VNC viewers, or a server with no
+encoder; see 4.1):
+
+| What the person does | 1280×800 | 1920×1080 | 2560×1440 |
+|---|---|---|---|
+| Typing in a document | 0.57 / 0.69 | 1.0 / 1.4 | 1.3 / 1.9 |
+| Reading web pages | 2.4 / 3.1 | 2.3 / 4.0 | 1.7 / 4.3 |
+| Any video | 150–210 | 150–210 | 150–210 |
+
+What this means:
+
+- **Office work and reading need little**: well under 1 Mbit/s on
+  average, a few Mbit/s while scrolling. The first picture after
+  connecting is a burst (up to about 20 Mbit/s for a second).
+- **Video needs H.264.** Without it video is sent as still pictures:
+  150–210 Mbit/s here, so on a real network it stutters and fills the
+  link. On Enterprise Linux, turn on RPM Fusion (4.1).
+- **H.264 caps itself** at about 3 bits per pixel each second: 3 Mbit/s
+  at 1280×800, 6 at 1920×1080, 11 at 2560×1440. The test machines could
+  not draw a full-screen video at 2560×1440 faster than 21 pictures a
+  second; a faster server sends more, up to that cap.
+- **Sound** adds 128 kbit/s while something plays (the Entanglement
+  client and browsers; other VNC viewers that take sound get it
+  uncompressed, 1.5 Mbit/s). The **microphone** sends about 32 kbit/s
+  while in use.
+- **From the viewer** (keyboard and mouse) is a few kbit/s.
+
+**An example:** 25 people at 1920×1080, most doing office work and
+reading, a few watching videos: at most a third of them are busy at the
+same moment, so plan for roughly 8 × 3 Mbit/s plus the rest's averages:
+about 30 Mbit/s from the server. Each person's own connection needs
+2–5 Mbit/s to feel quick. `entanglement-admin bandwidth` (8.5) shows what
+your server's connections really used once connection records are on.
+
+### 8.8 Good to know
 
 - **One session per person.** GNOME and KDE Plasma do not allow the same
   person two desktop sessions at once, so a person has one desktop: GNOME
@@ -971,7 +1051,7 @@ WebCodecs support.
 - **Separation between people:** each session runs as its own user, and
   its agent's socket lives in that user's private runtime directory.
 - **No administrator prompts** in remote sessions, thanks to the polkit
-  rules (section 8.7).
+  rules (section 8.8).
 - **Server-side policy:** clipboard and folder-sharing limits are
   enforced by the agent, not by the client, so they cannot be bypassed
   with another viewer.

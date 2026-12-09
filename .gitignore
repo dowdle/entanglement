@@ -6,6 +6,10 @@ target/
 !/vm/README.md
 !/vm/sync.sh
 !/vm/view-test.sh
+!/vm/rawvnc.py
+!/vm/bwvnc.py
+!/vm/bw-setup.py
+!/vm/bw-run.sh
 !/vm/debian/
 /vm/debian/*
 !/vm/debian/ssh.sh

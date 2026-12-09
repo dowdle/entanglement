@@ -27,9 +27,11 @@ const ENCODERS: [(&str, &str); 6] = [
     ("v4l2h264enc", "NV12"),
 ];
 
-/// The encoder this computer has (None: no H.264), found once.
-pub fn encoder() -> Option<(&'static str, &'static str)> {
-    static FOUND: OnceLock<Option<(&str, &str)>> = OnceLock::new();
+/// The encoder this computer has (None: no H.264), found once: its name,
+/// the raw format it takes, and whether it holds each picture back until
+/// the next one comes (see `Encoder::nudge`).
+pub fn encoder() -> Option<(&'static str, &'static str, bool)> {
+    static FOUND: OnceLock<Option<(&str, &str, bool)>> = OnceLock::new();
     *FOUND.get_or_init(|| {
         if let Err(e) = gst::init() {
             eprintln!("H.264: GStreamer does not work: {e}");
@@ -41,12 +43,11 @@ pub fn encoder() -> Option<(&'static str, &'static str)> {
             if gst::ElementFactory::find(name).is_none() {
                 continue;
             }
-            match Encoder::start(name, format, 64, 64).and_then(|mut e| e.encode(&Frame::blank(64, 64), 64, 64)) {
-                Ok(au) if !au.is_empty() => {
-                    eprintln!("H.264: {name}");
-                    return Some((name, format));
+            match Encoder::start(name, format, 64, 64, false).and_then(|mut e| e.probe()) {
+                Ok(nudge) => {
+                    eprintln!("H.264: {name}{}", if nudge { " (one picture behind: nudged)" } else { "" });
+                    return Some((name, format, nudge));
                 }
-                Ok(_) => eprintln!("H.264: {name} gave nothing"),
                 Err(e) => eprintln!("H.264: {name} does not work: {e:#}"),
             }
         }
@@ -70,6 +71,13 @@ pub struct Encoder {
     start: Instant,
     /// Nothing sent yet: the viewer's decoder starts afresh.
     pub fresh: bool,
+    /// The encoder holds a picture back until the next one comes (x264
+    /// does, even tuned for zero latency): each picture is followed by
+    /// the same picture again, which pushes it out; the copy's few bytes
+    /// come out with the next picture.
+    nudge: bool,
+    /// A copy was pushed whose output has not been taken yet.
+    copy_pending: bool,
 }
 
 /// Sets a property if the encoder has it (they differ between versions).
@@ -82,11 +90,11 @@ fn set(e: &gst::Element, name: &str, value: &str) {
 impl Encoder {
     /// An encoder for pictures of `width`×`height` (both even).
     pub fn new(width: usize, height: usize) -> Result<Encoder> {
-        let (name, format) = encoder().context("no H.264 encoder")?;
-        Encoder::start(name, format, width, height)
+        let (name, format, nudge) = encoder().context("no H.264 encoder")?;
+        Encoder::start(name, format, width, height, nudge)
     }
 
-    fn start(name: &str, format: &str, width: usize, height: usize) -> Result<Encoder> {
+    fn start(name: &str, format: &str, width: usize, height: usize, nudge: bool) -> Result<Encoder> {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) || width == 0 || height == 0 {
             bail!("H.264 needs an even size, not {width}×{height}");
         }
@@ -137,14 +145,27 @@ impl Encoder {
         let src = get("src")?.downcast::<gst_app::AppSrc>().map_err(|_| anyhow::anyhow!("not an appsrc"))?;
         let sink = get("sink")?.downcast::<gst_app::AppSink>().map_err(|_| anyhow::anyhow!("not an appsink"))?;
         pipeline.set_state(gst::State::Playing).context("the encoder does not start")?;
-        Ok(Encoder { pipeline, src, sink, width, height, start: Instant::now(), fresh: true })
+        Ok(Encoder { pipeline, src, sink, width, height, start: Instant::now(), fresh: true, nudge, copy_pending: false })
     }
 
-    /// The top left `width`×`height` of `frame` as one H.264 access unit.
-    pub fn encode(&mut self, frame: &Frame, width: usize, height: usize) -> Result<Vec<u8>> {
-        if (width, height) != (self.width, self.height) || frame.width < width || frame.height < height {
-            bail!("the picture does not fit the encoder");
+    /// Whether this encoder works, and whether it needs nudging: a
+    /// picture's data comes out at once, or only once a second picture
+    /// went in.
+    fn probe(&mut self) -> Result<bool> {
+        let frame = Frame::blank(self.width, self.height);
+        self.push(&frame)?;
+        if self.pull(gst::ClockTime::from_mseconds(1500)).is_some_and(|au| !au.is_empty()) {
+            return Ok(false);
         }
+        self.push(&frame)?;
+        match self.pull(gst::ClockTime::from_seconds(2)) {
+            Some(au) if !au.is_empty() => Ok(true),
+            _ => bail!("the encoder gave nothing"),
+        }
+    }
+
+    fn push(&mut self, frame: &Frame) -> Result<()> {
+        let (width, height) = (self.width, self.height);
         let mut data = Vec::with_capacity(width * height * 4);
         for y in 0..height {
             for &p in &frame.row(y)[..width] {
@@ -154,9 +175,34 @@ impl Encoder {
         let mut buf = gst::Buffer::from_mut_slice(data);
         buf.get_mut().unwrap().set_pts(gst::ClockTime::from_nseconds(self.start.elapsed().as_nanos() as u64));
         self.src.push_buffer(buf).context("the encoder stopped")?;
-        let sample = self.sink.try_pull_sample(gst::ClockTime::from_seconds(2)).context("the encoder gave nothing")?;
-        let map = sample.buffer().context("no data")?.map_readable()?;
-        Ok(map.as_slice().to_vec())
+        Ok(())
+    }
+
+    fn pull(&self, timeout: gst::ClockTime) -> Option<Vec<u8>> {
+        let sample = self.sink.try_pull_sample(timeout)?;
+        let map = sample.buffer()?.map_readable().ok()?;
+        Some(map.as_slice().to_vec())
+    }
+
+    /// The top left `width`×`height` of `frame` as H.264 access units, to
+    /// be decoded in order: this picture's, after (with an encoder that
+    /// needs nudging) the copy of the last one.
+    pub fn encode(&mut self, frame: &Frame, width: usize, height: usize) -> Result<Vec<Vec<u8>>> {
+        if (width, height) != (self.width, self.height) || frame.width < width || frame.height < height {
+            bail!("the picture does not fit the encoder");
+        }
+        const WAIT: gst::ClockTime = gst::ClockTime::from_seconds(2);
+        let mut aus = Vec::new();
+        self.push(frame)?;
+        if self.nudge {
+            if self.copy_pending {
+                aus.push(self.pull(WAIT).context("the encoder gave nothing")?);
+            }
+            self.push(frame)?;
+            self.copy_pending = true;
+        }
+        aus.push(self.pull(WAIT).context("the encoder gave nothing")?);
+        Ok(aus)
     }
 }
 
@@ -183,12 +229,17 @@ mod tests {
             return;
         }
         let mut e = Encoder::new(128, 96).unwrap();
-        let au = e.encode(&Frame::blank(130, 97), 128, 96).unwrap();
+        let aus = e.encode(&Frame::blank(130, 97), 128, 96).unwrap();
+        assert_eq!(aus.len(), 1);
+        let au = &aus[0];
         // Annex B, with the parameter sets (SPS, NAL type 7) and a key
         // frame (IDR, 5).
         assert_eq!(&au[..4], &[0, 0, 0, 1]);
         let types: Vec<u8> = au.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 0x1f).collect();
         assert!(types.contains(&7) && types.contains(&5), "{types:?}");
         assert!(e.encode(&Frame::blank(130, 97), 130, 97).is_err());
+        // Later pictures: one, or with nudging the last one's copy too.
+        let aus = e.encode(&Frame::blank(130, 97), 128, 96).unwrap();
+        assert_eq!(aus.len(), if e.nudge { 2 } else { 1 });
     }
 }
