@@ -655,6 +655,55 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
 
+## 9. Connection records for administrators — not started
+What administrators can see about how Entanglement is used, now and
+afterwards (not just the sessions running at the moment, as
+`entanglement-admin list` shows).
+- A record of each connection: user, start and end time and how long,
+  which viewer (Entanglement client, web browser, other VNC viewer), where
+  from (the SSH or web client's address), the desktop (GNOME or KDE
+  Plasma), session sizes and scales used, whether it started a new
+  session or rejoined one, and how it ended (disconnect, log out, ended by
+  the administrator, timeout, error).
+- From the client: its version and the client computer's system (as far
+  as it says).
+- From the web page, what a browser can tell: browser and version,
+  operating system, screen size and pixel ratio, language and time zone,
+  and whether H.264 decoding and the microphone were used.
+- Where the records go: an append-only log on the server (one line per
+  connection, easy to parse) and/or the systemd journal with structured
+  fields; a setting for how long records are kept, and one to turn them
+  off (they are personal data).
+- `entanglement-admin` reports: recent connections, per user (connections,
+  total time), per desktop and per viewer type, for a chosen period;
+  plain text and CSV/JSON for other tools.
+- Document what is recorded in the User's Guide (users should know).
+
+## 10. Bandwidth and connection quality — not started
+How much network a connection uses, to plan for it, and making slow
+connections feel quicker.
+- Measure per connection: bytes sent and received, split by picture,
+  sound, clipboard and files; frames per second; the picture encoding
+  (H.264 or ZRLE); the session size and scale. Kept with the connection
+  record (stage 9) as averages and peaks.
+- Planning figures: average and peak bandwidth by session size (for
+  example 1280×800, 1920×1080, 2560×1440) and by kind of use (office work,
+  web browsing, video), measured in the test VMs with repeatable
+  workloads; an `entanglement-admin` report of what real connections used;
+  a table in the User's Guide for sizing a server's network.
+- Connection quality: round-trip time and throughput per connection (for
+  example with RFB's Fence and ContinuousUpdates extensions, WebSocket
+  ping/pong in the web page, TCP statistics from the kernel), shown in the
+  client and on the web page and kept in the records.
+- Slow connections: find out what helps interactivity most and let it
+  adjust by itself as the measured quality changes (with a manual
+  override in the client and the web page): a lower H.264 bit rate or
+  frame rate, a lossy encoding instead of ZRLE where H.264 is missing
+  (EL10), fewer frames while the network is backed up instead of queuing
+  them, a lower Opus bit rate for sound.
+- Test on slowed-down links (tc netem: limited bandwidth, delay, loss)
+  between the VMs and the host.
+
 ## Open issues
 
 - Plasma 6.3 (Debian 13): kscreen-doctor has no custom modes, so its
