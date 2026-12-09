@@ -50,10 +50,11 @@ take entanglement-server usr/bin/entanglement-agent usr/bin/entanglement-connect
     etc/pam.d/entanglement etc/entanglement usr/share/polkit-1 \
     usr/share/applications/io.github.dowdle.Entanglement.Agent.desktop usr/share/icons/hicolor/scalable/apps/io.github.dowdle.Entanglement.Agent.svg \
     usr/share/gnome-shell usr/lib/udev \
-    usr/share/man/man1/entanglement-connect.1.gz usr/share/man/man5 usr/share/man/man8
+    usr/share/man/man1/entanglement-connect.1.gz usr/share/man/man5 usr/share/man/man8 \
+    var/lib/entanglement
 take entanglement-web usr/libexec/entanglement-web usr/lib/systemd/system/entanglement-web.service usr/share/entanglement
 take entanglement-client usr/bin/entanglement usr/share/applications usr/share/icons usr/share/metainfo usr/share/man/man1/entanglement.1.gz
-left=$(find "$ROOT/all" -type f)
+left=$(find "$ROOT/all" -mindepth 1 \( -type f -o -type d -empty \))
 [ -z "$left" ] || { echo "not in any package: $left" >&2; exit 1; }
 
 # The libraries' packages, from what the programs link to.
