@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.1.7
+Version:        0.1.8
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -200,6 +200,18 @@ fi
 %endif
 
 %changelog
+* Tue Dec 08 2026 Entanglement developers - 0.1.8-1
+- The server checks what it offers (system, version, usable desktops and
+  why not, H.264, web access): entanglement-connect --server-info. The
+  session runner and web access use the same check.
+- Client: keeps each server's answer and offers only the desktops it can
+  run; a gear in the Server field shows what the server offers and the
+  supported systems, with Check Now. Session scale moved under a gear in
+  the Screen row.
+- Web access: a "Supported systems" link under the login form.
+- One list of supported systems (data/supported-systems.conf) for the
+  client, the web page and the User's Guide.
+
 * Tue Dec 08 2026 Entanglement developers - 0.1.7-1
 - Web access: the login page no longer offers KDE Plasma on a server whose
   Plasma cannot be shared (Plasma 5, as on Enterprise Linux 9); a Plasma

@@ -646,7 +646,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     Debian 13; EL10 RPMs added to 0.1.0-2 later), v0.1.2 (Fedora 45,
     EL10, Debian 13), 2026-12-06; v0.1.3 (Fedora 45, EL10, EL9 without
     the client, Debian 13), 2026-12-07 (EL10 and Debian sessions last run
-    with 0.1.2); v0.1.4, v0.1.5, v0.1.6 and v0.1.7 (same packages), 2026-12-08.
+    with 0.1.2); v0.1.4, v0.1.5, v0.1.6, v0.1.7 and v0.1.8 (same packages), 2026-12-08.
     Sessions run with each release's own packages: 0.1.4 Fedora and EL9;
     0.1.5 Fedora and EL10; 0.1.6 Fedora, Debian, EL9 and EL10 (all four); 0.1.7 EL9 (page and
     Plasma refusal) and Fedora (page still offers Plasma) only, as its
@@ -655,7 +655,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
 
-## 8a. Small features before stage 9 — done 2026-12-08 (not released yet)
+## 8a. Small features before stage 9 — done 2026-12-08, released in 0.1.8
 - Supported systems, shown where people connect:
   - `data/supported-systems.conf` is the only place the list is written
     (`[Section]`, then `Name: details` lines; plain text rather than
@@ -695,8 +695,13 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
 - Tested in the VMs: `--server-info` on Fedora 45 and AlmaLinux 9.9;
   client on Xvfb (Check Now, the dialog, an EL9-style report hiding
   Plasma, the scale popover); web page dialog in Chromium; EL9 page
-  without Plasma and the Plasma refusal through the web login. Still to
-  do: new screenshots of the client's login window for the guide.
+  without Plasma and the Plasma refusal through the web login. New
+  screenshot of the client's login window in the guide.
+- 0.1.8 packages tested on all four: Fedora 45 (a real client
+  connection keeps the server's report over the same login), AlmaLinux
+  9.9 (no Plasma on the page, Plasma refused, GNOME starts, no SELinux
+  denials), AlmaLinux 10.3 and Debian 13 (`--server-info`: Plasma 6.7
+  and 6.3 usable with the 3D graphics note; the page offers both).
 
 ## 9. Connection records for administrators — not started
 What administrators can see about how Entanglement is used, now and
