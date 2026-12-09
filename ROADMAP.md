@@ -655,6 +655,47 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     rebuilds of the same code. 0.1.1 was a test build only.
   - Later: Ubuntu.
 
+## 8a. Small features before stage 9 — not started
+- Supported systems, shown where people connect, so they need not look
+  them up in the User's Guide:
+  - What: server systems and their desktops (Fedora 45, Enterprise Linux
+    10 and 9, Debian 13; GNOME, KDE Plasma 6 and what each needs, such as
+    Plasma's 3D graphics before 6.8), client systems (GTK 4.16 and
+    libadwaita 1.5: Fedora 41+, EL10, Debian 13+) and web browsers.
+  - Client: a "Supported Systems" section in the About dialog (reachable
+    from the login window).
+  - Web page: a "Supported systems" link under the login form that opens
+    the list.
+  - Kept current: one data file (`data/compatibility.toml`) is the only
+    place the list is written. The client builds it in, the web server
+    serves it, and a test checks the User's Guide's "What you need"
+    section against it and fails when they differ. A release that
+    changes what is supported edits that file (a release checklist step);
+    the release notes' table follows it too.
+- What this server offers: the server checks itself and tells the
+  viewers, so they offer only what works there.
+  - The check, on the server (shared library, used by
+    `entanglement-connect`, the web server and `entanglement-session`):
+    the system (`/etc/os-release`), the Entanglement version, each
+    desktop and whether it can be used (GNOME installed; Plasma installed,
+    6 or newer, with 3D graphics before 6.8), and extras (H.264, sound,
+    web access). It reads a few files, no package queries, so it takes
+    milliseconds and does not slow connecting. It replaces the Plasma 5
+    check of 0.1.7.
+  - Client: the report comes with every connection (on the SSH
+    connection it already makes, no extra login). The client keeps the
+    last report per server in its settings and uses it before connecting
+    (the login window offers only the desktops that work there, and says
+    why one is missing). Each connection refreshes it quietly; a "Check
+    Server" button checks on demand (for a server never connected to, or
+    one that has changed).
+  - Web page: asks its own server when it loads (nothing to keep), and
+    the "Supported systems" list shows this server's report beside the
+    general list.
+  - A kept report can be out of date (Plasma removed since): the session
+    runner still checks each request and refuses with a clear message,
+    and that connection's report updates what the client keeps.
+
 ## 9. Connection records for administrators — not started
 What administrators can see about how Entanglement is used, now and
 afterwards (not just the sessions running at the moment, as
