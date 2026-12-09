@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.1.9
+Version:        0.1.10
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -210,6 +210,15 @@ fi
 %endif
 
 %changelog
+* Wed Dec 09 2026 Entanglement developers - 0.1.10-1
+- Connection records keep what each connection used: data each way by
+  kind, pictures and H.264 pictures, the busiest second and ten seconds,
+  and every size and scale; entanglement-admin bandwidth reports it.
+- H.264 with x264 works (it was refused: x264 holds a picture back);
+  Enterprise Linux servers recommend x264 from RPM Fusion, the EL10 client
+  the libav decoder.
+- User's Guide: planning a server's network, with measured figures.
+
 * Tue Dec 08 2026 Entanglement developers - 0.1.9-1
 - Connection records (off unless connection_records = yes): who connected,
   when, for how long, with which viewer, from where, to which desktop and
