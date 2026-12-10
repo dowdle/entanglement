@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 T=target/release
 install -m 755 $T/entanglement-agent $T/entanglement-connect $T/entanglement-admin /usr/bin/
+install -D -m 644 data/entanglement-admin.bash-completion /usr/share/bash-completion/completions/entanglement-admin
 install -D -m 755 $T/entanglement-session /usr/libexec/entanglement-session
 install -m 644 data/entanglement-session@.service /usr/lib/systemd/system/
 # Web access (off until enabled: systemctl enable --now entanglement-web).

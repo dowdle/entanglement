@@ -192,6 +192,7 @@ fi
 %{_mandir}/man1/entanglement-connect.1*
 %{_mandir}/man5/entanglement.conf.5*
 %{_mandir}/man8/entanglement-admin.8*
+%{_datadir}/bash-completion/completions/entanglement-admin
 %{_mandir}/man8/entanglement-agent.8*
 
 %files web

@@ -1,0 +1,85 @@
+# Bash completion for entanglement-admin (installed as
+# /usr/share/bash-completion/completions/entanglement-admin).
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The users who have a session on this server (from the session units, so
+# it works without root).
+_entanglement_admin_sessions()
+{
+    local unit
+    systemctl list-units --plain --no-legend --all 'entanglement-session@*.service' 2>/dev/null |
+        while read -r unit _; do
+            unit=${unit#entanglement-session@}
+            systemd-escape --unescape -- "${unit%.service}" 2>/dev/null
+        done
+}
+
+_entanglement_admin()
+{
+    local cur prev words cword
+    _init_completion || return
+
+    local commands="list end config report history usage bandwidth --help"
+    if ((cword == 1)); then
+        COMPREPLY=($(compgen -W "$commands" -- "$cur"))
+        return
+    fi
+
+    local cmd=${words[1]} w
+    case $cmd in
+        end)
+            # end --all, or one or more users with a session.
+            [[ ${words[2]} == --all && $cword -gt 2 ]] && return
+            local users
+            users=$(_entanglement_admin_sessions)
+            # Not the ones already given.
+            for w in "${words[@]:2:cword-2}"; do
+                users=$(grep -vxF -- "$w" <<<"$users")
+            done
+            ((cword == 2)) && users+=$'\n--all'
+            COMPREPLY=($(compgen -W "$users" -- "$cur"))
+            ;;
+        report)
+            COMPREPLY=($(compgen -u -- "$cur"))
+            ;;
+        history | usage | bandwidth)
+            case $prev in
+                --since | --until)
+                    COMPREPLY=($(compgen -W "0d 1d 7d 30d 90d 365d $(date +%F)" -- "$cur"))
+                    return
+                    ;;
+                --user)
+                    COMPREPLY=($(compgen -u -- "$cur"))
+                    return
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text csv json" -- "$cur"))
+                    return
+                    ;;
+                --by)
+                    case $cmd in
+                        usage) COMPREPLY=($(compgen -W "user desktop viewer" -- "$cur")) ;;
+                        bandwidth) COMPREPLY=($(compgen -W "size viewer encoding user" -- "$cur")) ;;
+                    esac
+                    return
+                    ;;
+            esac
+            local opts="--since --until --user --format"
+            case $cmd in
+                history) opts+=" --sessions" ;;
+                usage | bandwidth) opts+=" --by" ;;
+            esac
+            # Each option once.
+            local o left=
+            for o in $opts; do
+                for w in "${words[@]:2:cword-2}"; do
+                    [[ $w == "$o" ]] && continue 2
+                done
+                left+=" $o"
+            done
+            COMPREPLY=($(compgen -W "$left" -- "$cur"))
+            ;;
+    esac
+} &&
+    complete -F _entanglement_admin entanglement-admin

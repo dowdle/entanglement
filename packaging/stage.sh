@@ -40,6 +40,7 @@ install -D -m 644 data/entanglement.conf "$D/etc/entanglement/entanglement.conf"
 install -D -m 644 data/entanglement-gnome-shell-mode.json "$D/usr/share/gnome-shell/modes/entanglement.json"
 install -D -m 644 data/man/entanglement-connect.1 "$D/usr/share/man/man1/entanglement-connect.1"
 install -D -m 644 data/man/entanglement-admin.8 "$D/usr/share/man/man8/entanglement-admin.8"
+install -D -m 644 data/entanglement-admin.bash-completion "$D/usr/share/bash-completion/completions/entanglement-admin"
 install -D -m 644 data/man/entanglement-agent.8 "$D/usr/share/man/man8/entanglement-agent.8"
 install -D -m 644 data/man/entanglement.conf.5 "$D/usr/share/man/man5/entanglement.conf.5"
 # Connection records (when turned on): root only.
