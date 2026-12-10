@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.1.10
+Version:        0.1.11
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -210,6 +210,17 @@ fi
 %endif
 
 %changelog
+* Thu Dec 10 2026 Entanglement developers - 0.1.11-1
+- Connection quality: the round trip and throughput, measured with fences,
+  shown in the client and the web page and kept in the records
+  (entanglement-admin bandwidth).
+- Picture quality: Automatic (the default), Best, Balanced or Less Data,
+  in the client's and the web page's menus; Automatic switches to less
+  data while the connection is full.
+- Continuous updates: smooth video over long round trips.
+- JPEG for moving pictures where H.264 is not available.
+- x264 sends far less while typing.
+
 * Wed Dec 09 2026 Entanglement developers - 0.1.10-1
 - Connection records keep what each connection used: data each way by
   kind, pictures and H.264 pictures, the busiest second and ten seconds,
