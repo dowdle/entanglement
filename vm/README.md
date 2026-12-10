@@ -28,8 +28,8 @@ xdotool):
 
 - `vm/sync.sh` copies the source tree to `~/entanglement` in the VM; then
   `vm/ssh.sh 'cd entanglement && cargo build --release'`.
-- Test users: `alice` (usually GNOME) and `bob` (usually Plasma). alice
-  also accepts the password `entangle-test-1` over SSH
+- Test users: `alice` (usually GNOME) and `bob` (usually Plasma). Both
+  (bob since stage 10.3) also accept the password `entangle-test-1` over SSH
   (`/etc/ssh/sshd_config.d/60-entanglement-test.conf`), to test the
   client's password dialog.
 - The client is tested inside bob's Plasma session (GTK's popovers need a
@@ -157,3 +157,29 @@ alice; a `user.js` turning off the welcome pages and session restore), then
 `/tmp/bw/results.jsonl`. Keep the VM otherwise idle while it runs (no
 builds): the numbers depend on its CPU. One run by hand:
 `python3 bwvnc.py --size 1920x1080 --h264 yes --workload office --seconds 60`.
+
+The benchmark viewer answers fences and prints the server's last quality
+message (`"quality"`); `--quality no` leaves that out.
+
+## Connection quality and screen tests (stage 10.3)
+
+`drive.py` (copy it to `/tmp/bw`) drives a session through its agent's
+socket, as the session's user, and takes screenshots:
+`sudo -u alice XDG_RUNTIME_DIR=/run/user/1001 python3 /tmp/bw/drive.py
+/run/user/1001/entanglement/vnc.sock key:Escape click:958,792 sleep:5
+shot:/tmp/bw/shots/x.png` (also `type:TEXT`, `move:X,Y`; keys joined with
+`+`, such as `key:Super_L+Up`). A connection that resizes that session
+drops drive.py's viewer: run it again.
+
+To see the client or the web page, run them inside alice's session, connected
+to bob's (alice has an SSH key for bob; for the web page, bob has the
+password `entangle-test-1` too — logging in to alice's own session from
+inside it squeezes her screen): `sudo -u alice XDG_RUNTIME_DIR=/run/user/1001
+systemd-run --user --collect --unit=qa-client entanglement bob@localhost`,
+or `... --unit=qa-ff firefox --profile /tmp/bw/ffprofile-alice
+https://localhost:8443/`.
+
+A slow link for connections to localhost: `sudo tc qdisc add dev lo root
+netem delay 25ms rate 10mbit limit 10000` (a 50 ms round trip); remove it
+with `sudo tc qdisc del dev lo root`. It does not touch `vm/ssh.sh`, which
+comes in through the network card.

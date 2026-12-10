@@ -10,6 +10,7 @@ target/
 !/vm/bwvnc.py
 !/vm/bw-setup.py
 !/vm/bw-run.sh
+!/vm/drive.py
 !/vm/debian/
 /vm/debian/*
 !/vm/debian/ssh.sh

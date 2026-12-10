@@ -137,6 +137,12 @@ pub struct Ui {
     /// The server takes a scale for the session; the one it was sent last.
     scale_offered: Cell<bool>,
     scale_sent: Cell<u16>,
+    /// The connection's quality as the server last said (None: not yet,
+    /// or a server that does not tell), and its window while open.
+    quality: Cell<Option<crate::quality::Quality>>,
+    /// The picture quality (`rfb::PICTURE`'s name; menu, saved).
+    picture: RefCell<String>,
+    quality_rows: RefCell<Option<Vec<adw::ActionRow>>>,
 }
 
 pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<String>, h264: Option<String>, scale: Option<String>) {
@@ -159,6 +165,7 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
         settings.h264 = h;
     }
     crate::h264::choose(&settings.h264);
+    crate::rfb::set_picture(&settings.picture);
     if let Some(s) = scale {
         settings.scale = s;
     }
@@ -197,6 +204,9 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
         scale_offered: Cell::new(false),
         scale_sent: Cell::new(0),
         layout_sent: RefCell::new(None),
+        quality: Cell::new(None),
+        picture: RefCell::new(settings.picture.clone()),
+        quality_rows: RefCell::new(None),
     });
     // The session's layout follows when this computer's changes.
     if let Some(kb) = crate::layout::keyboard() {
@@ -624,6 +634,7 @@ impl Ui {
             clipboard: self.clipboard.get(),
             h264: crate::h264::choice().into(),
             scale: scale.into(),
+            picture: self.picture.borrow().clone(),
         }
         .save();
         self.resize_refused.set(false);
@@ -718,6 +729,10 @@ impl Ui {
             }
             // The viewer's tick sends it (it knows the screen's scale).
             Event::ScaleOffered => self.scale_offered.set(true),
+            Event::Quality(q) => {
+                self.quality.set(Some(q));
+                self.show_quality();
+            }
             Event::Bell => {
                 if let Some(v) = &*self.viewer.borrow() {
                     v.picture.error_bell();
@@ -863,8 +878,55 @@ impl Ui {
         }
     }
 
+    /// The connection's quality, in its window if that is open.
+    fn show_quality(&self) {
+        let rows = self.quality_rows.borrow();
+        let Some(rows) = &*rows else { return };
+        let set = |row: &adw::ActionRow, title: &str, value: &str| {
+            row.set_title(&glib::markup_escape_text(title));
+            row.set_subtitle(&glib::markup_escape_text(value));
+        };
+        match self.quality.get() {
+            Some(q) => {
+                let (word, meaning) = q.verdict();
+                set(&rows[0], word, meaning);
+                for (row, (title, value)) in rows[1..].iter().zip(q.rows()) {
+                    row.set_visible(true);
+                    set(row, title, &value);
+                }
+            }
+            None => {
+                set(&rows[0], "Not measured", "This server does not measure connections: that needs Entanglement 0.1.11 or newer on the server.");
+                rows[1..].iter().for_each(|r| r.set_visible(false));
+            }
+        }
+    }
+
+    fn open_quality(self: &Rc<Self>, parent: &adw::ApplicationWindow) {
+        let group = adw::PreferencesGroup::builder()
+            .description("Measured by the server every second: the round trip is how long it takes for what you do to reach the session and its answer to come back.")
+            .build();
+        let rows: Vec<adw::ActionRow> = (0..4).map(|_| adw::ActionRow::builder().subtitle_lines(0).build()).collect();
+        rows[1..].iter().for_each(|r| r.add_css_class("property"));
+        rows.iter().for_each(|r| group.add(r));
+        let page = adw::PreferencesPage::new();
+        page.add(&group);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(&page));
+        let dialog = adw::Dialog::builder().title("Connection Quality").content_width(440).child(&view).build();
+        *self.quality_rows.borrow_mut() = Some(rows);
+        self.show_quality();
+        let ui = self.clone();
+        dialog.connect_closed(move |_| {
+            ui.quality_rows.borrow_mut().take();
+        });
+        dialog.present(Some(parent));
+    }
+
     fn show_viewer(self: &Rc<Self>, name: &str) {
         let Some(conn) = self.conn.borrow().clone() else { return };
+        self.quality.set(None);
         let (w, h, full) = self.asked.get();
         let scale = device_scale(&self.login.window);
         let window = adw::ApplicationWindow::builder()
@@ -891,6 +953,12 @@ impl Ui {
         menu.append(Some("Play Sound"), Some("win.sound"));
         menu.append(Some("Use Microphone"), Some("win.microphone"));
         menu.append(Some("Share Clipboard"), Some("win.clipboard"));
+        let levels = gio::Menu::new();
+        for (name, label, _) in crate::rfb::PICTURE {
+            levels.append(Some(label), Some(&format!("win.picture::{name}")));
+        }
+        menu.append_submenu(Some("Picture Quality"), &levels);
+        menu.append(Some("Connection Quality"), Some("win.quality"));
         if key_sym != 0 {
             menu.append(Some(&format!("Send {key_name}")), Some("win.send-menu-key"));
         }
@@ -999,6 +1067,26 @@ impl Ui {
                 w.fullscreen();
             }
         });
+        window.add_action(&a);
+
+        let a = gio::SimpleAction::new_stateful("picture", Some(glib::VariantTy::STRING), &self.picture.borrow().to_variant());
+        let ui = self.clone();
+        a.connect_activate(move |a, v| {
+            let Some(name) = v.and_then(|v| v.get::<String>()) else { return };
+            a.set_state(&name.to_variant());
+            if let Some(c) = &*ui.conn.borrow() {
+                c.set_picture(&name);
+            }
+            *ui.picture.borrow_mut() = name.clone();
+            let mut s = Settings::load();
+            s.picture = name;
+            s.save();
+        });
+        window.add_action(&a);
+
+        let a = gio::SimpleAction::new("quality", None);
+        let (ui, w) = (self.clone(), window.clone());
+        a.connect_activate(move |_, _| ui.open_quality(&w));
         window.add_action(&a);
 
         let a = gio::SimpleAction::new("send-menu-key", None);

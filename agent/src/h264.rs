@@ -43,7 +43,7 @@ pub fn encoder() -> Option<(&'static str, &'static str, bool)> {
             if gst::ElementFactory::find(name).is_none() {
                 continue;
             }
-            match Encoder::start(name, format, 64, 64, false).and_then(|mut e| e.probe()) {
+            match Encoder::start(name, format, 64, 64, false, 1.0).and_then(|mut e| e.probe()) {
                 Ok(nudge) => {
                     eprintln!("H.264: {name}{}", if nudge { " (one picture behind: nudged)" } else { "" });
                     return Some((name, format, nudge));
@@ -68,6 +68,8 @@ pub struct Encoder {
     sink: gst_app::AppSink,
     pub width: usize,
     pub height: usize,
+    /// The bit rate as a share of the usual (the viewer's picture quality).
+    pub share: f64,
     start: Instant,
     /// Nothing sent yet: the viewer's decoder starts afresh.
     pub fresh: bool,
@@ -89,12 +91,13 @@ fn set(e: &gst::Element, name: &str, value: &str) {
 
 impl Encoder {
     /// An encoder for pictures of `width`×`height` (both even).
-    pub fn new(width: usize, height: usize) -> Result<Encoder> {
+    /// `share`: the bit rate as a share of the usual.
+    pub fn new(width: usize, height: usize, share: f64) -> Result<Encoder> {
         let (name, format, nudge) = encoder().context("no H.264 encoder")?;
-        Encoder::start(name, format, width, height, nudge)
+        Encoder::start(name, format, width, height, nudge, share)
     }
 
-    fn start(name: &str, format: &str, width: usize, height: usize, nudge: bool) -> Result<Encoder> {
+    fn start(name: &str, format: &str, width: usize, height: usize, nudge: bool, share: f64) -> Result<Encoder> {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) || width == 0 || height == 0 {
             bail!("H.264 needs an even size, not {width}×{height}");
         }
@@ -109,7 +112,8 @@ impl Encoder {
         let conv = get("conv")?;
         set(&conv, "n-threads", "4");
         let enc = get("enc")?;
-        let kbit = (bitrate(width, height) / 1000).to_string();
+        let bits = (bitrate(width, height) as f64 * share) as u64;
+        let kbit = (bits / 1000).to_string();
         match name {
             "x264enc" => {
                 set(&enc, "tune", "zerolatency");
@@ -121,7 +125,7 @@ impl Encoder {
                 set(&enc, "usage-type", "screen");
                 set(&enc, "complexity", "low");
                 set(&enc, "rate-control", "bitrate");
-                set(&enc, "bitrate", &bitrate(width, height).to_string());
+                set(&enc, "bitrate", &bits.to_string());
                 set(&enc, "gop-size", "600");
                 set(&enc, "enable-frame-skip", "false");
             }
@@ -145,7 +149,7 @@ impl Encoder {
         let src = get("src")?.downcast::<gst_app::AppSrc>().map_err(|_| anyhow::anyhow!("not an appsrc"))?;
         let sink = get("sink")?.downcast::<gst_app::AppSink>().map_err(|_| anyhow::anyhow!("not an appsink"))?;
         pipeline.set_state(gst::State::Playing).context("the encoder does not start")?;
-        Ok(Encoder { pipeline, src, sink, width, height, start: Instant::now(), fresh: true, nudge, copy_pending: false })
+        Ok(Encoder { pipeline, src, sink, width, height, share, start: Instant::now(), fresh: true, nudge, copy_pending: false })
     }
 
     /// Whether this encoder works, and whether it needs nudging: a
@@ -228,7 +232,7 @@ mod tests {
         if encoder().is_none() {
             return;
         }
-        let mut e = Encoder::new(128, 96).unwrap();
+        let mut e = Encoder::new(128, 96, 1.0).unwrap();
         let aus = e.encode(&Frame::blank(130, 97), 128, 96).unwrap();
         assert_eq!(aus.len(), 1);
         let au = &aus[0];

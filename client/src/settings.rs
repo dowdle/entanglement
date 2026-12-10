@@ -29,6 +29,8 @@ pub struct Settings {
     pub h264: String,
     /// The session's scale: "auto" (this computer's) or a percentage.
     pub scale: String,
+    /// The picture quality: "best", "balanced" or "less".
+    pub picture: String,
 }
 
 impl Default for Settings {
@@ -47,6 +49,7 @@ impl Default for Settings {
             clipboard: true,
             h264: "auto".into(),
             scale: "auto".into(),
+            picture: "balanced".into(),
         }
     }
 }
@@ -80,6 +83,7 @@ impl Settings {
                 "read_only" => s.read_only = v == "true",
                 "clipboard" => s.clipboard = v != "false",
                 "h264" if crate::h264::valid_choice(&v) => s.h264 = v,
+                "picture" if crate::rfb::PICTURE.iter().any(|p| p.0 == v) => s.picture = v,
                 "scale" => s.scale = crate::ui::scale_setting(&v).unwrap_or_else(|| "auto".into()),
                 _ => {}
             }
@@ -95,7 +99,7 @@ impl Settings {
         let _ = std::fs::write(
             f,
             format!(
-                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\nsound = {}\nmicrophone = {}\nshared_folder = {}\nread_only = {}\nclipboard = {}\nh264 = {}\nscale = {}\n",
+                "server = {}\nuser = {}\ndesktop = {}\nfull_screen = {}\nmenu_key = {}\nresize_session = {}\nsound = {}\nmicrophone = {}\nshared_folder = {}\nread_only = {}\nclipboard = {}\nh264 = {}\nscale = {}\npicture = {}\n",
                 self.server,
                 self.user,
                 self.desktop,
@@ -108,7 +112,8 @@ impl Settings {
                 self.read_only,
                 self.clipboard,
                 self.h264,
-                self.scale
+                self.scale,
+                self.picture
             ),
         );
     }

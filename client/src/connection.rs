@@ -46,6 +46,8 @@ pub enum Event {
     LayoutOffered,
     /// The server sets the session's scale (text and window size).
     ScaleOffered,
+    /// How the connection is, as the server measured it.
+    Quality(crate::quality::Quality),
     /// The connection ended, with the reason when it is an error.
     Closed(Option<String>),
     /// What the server offers (`entanglement-connect --server-info`'s
@@ -486,6 +488,13 @@ impl Connection {
     }
 
     /// Plays the session's sound or not.
+    /// A new picture quality (`rfb::PICTURE`'s name): the server is told
+    /// straight away.
+    pub fn set_picture(&self, name: &str) {
+        rfb::set_picture(name);
+        let _ = self.out.send(rfb::set_encodings());
+    }
+
     pub fn set_sound(&self, on: bool) {
         self.sound.wanted.store(on, Ordering::Relaxed);
         if self.sound.offered.load(Ordering::Relaxed) {
@@ -848,6 +857,16 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
                     }
                     let _ = tx.send_blocking(Event::Folder(if mounted { Ok(text) } else { Err(text) }));
                 }
+            }
+            ServerMessage::Fence { flags, payload } => {
+                // Answered once everything before it is read (and
+                // decoded): the server measures round trips with them.
+                if flags & rfb::FENCE_REQUEST != 0 {
+                    let _ = out.send(rfb::fence(flags & rfb::FENCE_BLOCKS, &payload));
+                }
+            }
+            ServerMessage::Quality(text) => {
+                let _ = tx.send_blocking(Event::Quality(crate::quality::Quality::parse(&text)));
             }
             ServerMessage::Other => {}
         }

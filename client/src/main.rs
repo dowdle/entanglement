@@ -9,6 +9,7 @@ mod files;
 mod h264;
 mod layout;
 mod connection;
+mod quality;
 mod rfb;
 mod settings;
 mod ui;

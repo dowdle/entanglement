@@ -5,6 +5,7 @@ import RFB from './novnc/core/rfb.js';
 import { encodings } from './novnc/core/encodings.js';
 import Sound, { audioContext } from './sound.js';
 import H264Decoder, { ENCODING as H264, install as installH264, supported as h264Supported } from './h264.js';
+import { describe as describeQuality, install as installQuality, parse as parseQuality } from './quality.js';
 
 const $ = (id) => document.getElementById(id);
 let ws = null;
@@ -21,6 +22,23 @@ h264Supported().then((ok) => {
     if (ok && !novncH264) {
         installH264(RFB);
     }
+});
+// The connection's quality, as the server says it (in the menu).
+installQuality(RFB, (text) => {
+    const q = describeQuality(parseQuality(text));
+    $('quality').hidden = false;
+    $('quality-word').textContent = q.word;
+    $('quality-meaning').textContent = q.meaning;
+    $('quality-figures').textContent = q.lines.join('\n');
+});
+// The picture quality: noVNC sends it as the standard quality level
+// (9 best, 6 balanced, 2 less data); the server follows it at once.
+let pictureLevel = ['9', '6', '2'].includes(localStorage.getItem('entanglement.picture')) ? localStorage.getItem('entanglement.picture') : '6';
+$('picture').value = pictureLevel;
+$('picture').addEventListener('change', () => {
+    pictureLevel = $('picture').value;
+    localStorage.setItem('entanglement.picture', pictureLevel);
+    if (rfb) rfb.qualityLevel = Number(pictureLevel);
 });
 let soundOn = localStorage.getItem('entanglement.sound') !== 'false';
 let micAllowed = localStorage.getItem('entanglement.microphone') === 'true';
@@ -124,6 +142,7 @@ function showLogin(message, error) {
     $('screen').replaceChildren();
     $('bar').hidden = true;
     $('menu').hidden = true;
+    $('quality').hidden = true;
     $('question').hidden = true;
     $('form').hidden = false;
     $('login').hidden = false;
@@ -212,6 +231,7 @@ function start() {
         rfb._decoders[H264] = new H264Decoder();
     }
     rfb.resizeSession = true;
+    rfb.qualityLevel = Number(pictureLevel);
     rfb.scaleViewport = false;
     rfb.clipViewport = false;
     rfb.focusOnClick = true;

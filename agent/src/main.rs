@@ -15,6 +15,7 @@ mod kde;
 mod keymap;
 mod layout;
 mod pixel;
+mod quality;
 mod rfb;
 mod traffic;
 mod zrle;

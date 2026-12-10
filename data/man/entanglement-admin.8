@@ -101,8 +101,11 @@ The network the connections used, for planning: for each session size
 the connections and their time; from the server to the viewer, the
 average while connected, the busiest ten seconds of the typical (middle)
 connection and of the busiest one, and the busiest single second (the
-first picture often fills it); and the average from the viewer to the
-server. Servers record these from 0.1.10 on; older records are left out.
+first picture often fills it); the average from the viewer to the
+server; and how good the connections were: the typical connection's
+round trip and its throughput (a lower bound on fast networks). Servers
+record these from 0.1.10 on, the round trip and throughput from 0.1.11
+on; older records are left out.
 .PP
 Options of
 .BR history ,

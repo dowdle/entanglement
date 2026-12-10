@@ -40,6 +40,7 @@
 //! sends its capabilities, says when the session copied text, and gives it
 //! when asked; the viewer does the same), the old cut text otherwise.
 
+use crate::quality::{ENC_FENCE, FENCE_BLOCKS, FENCE_REQUEST, MSG_FENCE, fence_message};
 use crate::traffic::{Counted, In, Out, Traffic, peer_pid};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -106,11 +107,85 @@ const ENT_LAYOUT: u8 = 5;
 const ENC_ENT_SCALE: i32 = -0x456e_7405;
 const ENT_SCALE_OFFER: u8 = 8;
 const ENT_SCALE: u8 = 6;
+/// "Ent" 6: the viewer shows the connection's quality. Every two seconds
+/// it gets [ENT_QUALITY, 0, 0, len, text]: `key=value` pairs joined by
+/// `;` (see `quality::viewer_text`).
+const ENC_ENT_QUALITY: i32 = -0x456e_7406;
+const ENT_QUALITY: u8 = 9;
+const QUALITY_EVERY: Duration = Duration::from_secs(2);
 /// The scales taken (1 to 4).
 const SCALE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=4.0;
-/// Opus: 20 ms packets; sound at 128 kbit/s.
+/// Opus: 20 ms packets.
 const OPUS_FRAMES: usize = 960;
-const OPUS_BITRATE: i32 = 128_000;
+
+/// The picture quality a viewer asks for, with the standard "quality
+/// level" pseudo-encodings (Tight's, -32 for 0 to -23 for 9), which noVNC
+/// and TigerVNC send too: 8–9 best, 4–7 balanced (noVNC's default is 6;
+/// none at all is balanced too), 0–3 less data, for slow connections.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Level {
+    Best,
+    #[default]
+    Balanced,
+    LessData,
+}
+
+const ENC_QUALITY_0: i32 = -32;
+
+impl Level {
+    fn of(encodings: &[i32]) -> Level {
+        let level = encodings.iter().filter(|e| (ENC_QUALITY_0..=ENC_QUALITY_0 + 9).contains(*e)).map(|e| e - ENC_QUALITY_0).max();
+        match level {
+            Some(8..) => Level::Best,
+            Some(..=3) => Level::LessData,
+            _ => Level::Balanced,
+        }
+    }
+
+    /// H.264's bit rate, as a share of the usual.
+    fn h264_share(self) -> f64 {
+        match self {
+            Level::Best => 2.0,
+            Level::Balanced => 1.0,
+            Level::LessData => 0.35,
+        }
+    }
+
+    /// The shortest time between two picture updates.
+    fn min_interval(self) -> Duration {
+        match self {
+            Level::LessData => Duration::from_millis(66),
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// H.264 once this many updates within a second changed this many
+    /// screens' worth of pixels.
+    fn video_threshold(self) -> (usize, f64) {
+        match self {
+            // Sharp: lossless through scrolling and dragging; H.264 only
+            // for steady moving pictures.
+            Level::Best => (12, 4.0),
+            Level::LessData => (3, 0.25),
+            Level::Balanced => (VIDEO_UPDATES, VIDEO_AREA),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Level::Best => "best",
+            Level::Balanced => "balanced",
+            Level::LessData => "less data",
+        }
+    }
+
+    fn opus_bitrate(self) -> i32 {
+        match self {
+            Level::LessData => 48_000,
+            _ => 128_000,
+        }
+    }
+}
 
 /// The session's sound as Opus packets for one viewer.
 struct OpusOut {
@@ -118,13 +193,14 @@ struct OpusOut {
     /// Samples (interleaved) waiting for a whole packet.
     pending: Vec<i16>,
     packet: Vec<u8>,
+    bitrate: i32,
 }
 
 impl OpusOut {
-    fn new() -> Result<OpusOut> {
+    fn new(bitrate: i32) -> Result<OpusOut> {
         let mut enc = opus::Encoder::new(audio::RATE, opus::Channels::Stereo, opus::Application::Audio)?;
-        enc.set_bitrate(opus::Bitrate::Bits(OPUS_BITRATE))?;
-        Ok(OpusOut { enc, pending: Vec::new(), packet: vec![0; 4000] })
+        enc.set_bitrate(opus::Bitrate::Bits(bitrate))?;
+        Ok(OpusOut { enc, pending: Vec::new(), packet: vec![0; 4000], bitrate })
     }
 
     /// Adds 16-bit stereo sound; whole packets go into `msg`.
@@ -137,6 +213,14 @@ impl OpusOut {
             msg.extend_from_slice(&[MSG_ENT, ENT_OPUS_SOUND, 0, 0]);
             msg.extend_from_slice(&(len as u32).to_be_bytes());
             msg.extend_from_slice(&self.packet[..len]);
+        }
+        Ok(())
+    }
+
+    fn set_bitrate(&mut self, bitrate: i32) -> Result<()> {
+        if self.bitrate != bitrate {
+            self.enc.set_bitrate(opus::Bitrate::Bits(bitrate))?;
+            self.bitrate = bitrate;
         }
         Ok(())
     }
@@ -184,14 +268,15 @@ struct Video {
 
 impl Video {
     /// An update changed `share` of the screen.
-    fn observe(&mut self, share: f64, h264: bool) {
+    fn observe(&mut self, share: f64, h264: bool, level: Level) {
         let now = Instant::now();
         self.last_change = Some(now);
         self.recent.push_back((now, share));
         while self.recent.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(1)) {
             self.recent.pop_front();
         }
-        let busy = self.recent.len() >= VIDEO_UPDATES && self.recent.iter().map(|r| r.1).sum::<f64>() >= VIDEO_AREA;
+        let (updates, area) = level.video_threshold();
+        let busy = self.recent.len() >= updates && self.recent.iter().map(|r| r.1).sum::<f64>() >= area;
         if busy && !self.on && h264 && !self.failed && crate::h264::encoder().is_some() {
             if crate::trace() {
                 eprintln!("moving pictures: H.264");
@@ -581,8 +666,13 @@ fn read_messages(conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, 
                 let mut e = vec![0u8; n * 4];
                 conn.read_exact(&mut e)?;
                 let mut s = shared.lock().unwrap();
+                let before = s.encodings_known.then(|| Level::of(&s.encodings));
                 s.encodings = e.as_chunks::<4>().0.iter().map(|c| i32::from_be_bytes(*c)).collect();
                 s.encodings_known = true;
+                let level = Level::of(&s.encodings);
+                if before.is_some_and(|b| b != level) || (before.is_none() && level != Level::Balanced) {
+                    eprintln!("viewer asks for picture quality: {}", level.name());
+                }
             }
             3 => {
                 // FramebufferUpdateRequest (the area is ignored: the whole
@@ -704,6 +794,27 @@ fn read_messages(conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, 
                     op => bail!("unknown Entanglement message {op} from the viewer"),
                 }
             }
+            MSG_FENCE => {
+                // A fence: the answer to the agent's (round trips), or the
+                // viewer's own, answered at once (messages are taken in
+                // order, which is what its flags ask for).
+                let mut b = [0u8; 8];
+                conn.read_exact(&mut b)?;
+                let flags = u32::from_be_bytes(b[3..7].try_into().unwrap());
+                let len = b[7] as usize;
+                if len > 64 {
+                    bail!("the viewer sent a fence too large");
+                }
+                let mut payload = vec![0u8; len];
+                conn.read_exact(&mut payload)?;
+                if flags & FENCE_REQUEST != 0 {
+                    let m = fence_message(flags & FENCE_BLOCKS, &payload);
+                    ctx.traffic.sent(Out::Other, m.len());
+                    ctx.writer.lock().unwrap().write_all(&m)?;
+                } else {
+                    ctx.traffic.quality.answered(&payload);
+                }
+            }
             251 => {
                 // SetDesktopSize: one screen of the size the viewer wants.
                 let mut b = [0u8; 7];
@@ -807,18 +918,32 @@ fn send_extras(
     let mut scale_offered = false;
     let mut opus_out: Option<OpusOut> = None;
     let mut clip_serial = 0;
+    let mut quality_sent: Option<Instant> = None;
     let mut msg = Vec::new();
     loop {
         let piece = pieces.recv_timeout(Duration::from_millis(200));
-        let (on, mic, known, ext, viewer_caps, opus) = {
+        let (on, mic, known, ext, viewer_caps, opus, fences, show_quality, level) = {
             let s = shared.lock().unwrap();
             if s.gone {
                 return Ok(());
             }
             let opus = s.encodings.contains(&ENC_ENT_OPUS);
-            (s.sound_on && s.sound_format_ok, s.mic_offered, s.encodings_known, s.encodings.contains(&ENC_EXT_CLIPBOARD), s.clip_caps, opus)
+            let has = |e| s.encodings_known && s.encodings.contains(&e);
+            (s.sound_on && s.sound_format_ok, s.mic_offered, s.encodings_known, s.encodings.contains(&ENC_EXT_CLIPBOARD), s.clip_caps, opus, has(ENC_FENCE), has(ENC_ENT_QUALITY), Level::of(&s.encodings))
         };
         msg.clear();
+        // Round trips: a fence when one is due; the viewer shown how the
+        // connection is.
+        if fences && let Some(f) = traffic.quality.plain_fence() {
+            msg.extend_from_slice(&f);
+        }
+        if show_quality && quality_sent.is_none_or(|t| t.elapsed() >= QUALITY_EVERY) {
+            quality_sent = Some(Instant::now());
+            let text = crate::quality::viewer_text(&traffic.quality.summary(), traffic.sending_kbit());
+            msg.extend_from_slice(&[MSG_ENT, ENT_QUALITY, 0, 0]);
+            msg.extend_from_slice(&(text.len() as u32).to_be_bytes());
+            msg.extend_from_slice(text.as_bytes());
+        }
         if known && opus && !opus_offered {
             opus_offered = true;
             msg.extend_from_slice(&[MSG_ENT, ENT_OPUS_OFFER, 0, 0]);
@@ -888,9 +1013,11 @@ fn send_extras(
                 }
                 if opus {
                     if opus_out.is_none() {
-                        opus_out = Some(OpusOut::new()?);
+                        opus_out = Some(OpusOut::new(level.opus_bitrate())?);
                     }
-                    opus_out.as_mut().unwrap().push(&data, &mut msg)?;
+                    let o = opus_out.as_mut().unwrap();
+                    o.set_bitrate(level.opus_bitrate())?;
+                    o.push(&data, &mut msg)?;
                 } else {
                     msg.extend_from_slice(&[255, 1, 0, 2]);
                     msg.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -924,8 +1051,9 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
     // its shape's serial.
     let (mut sent_pointer, mut sent_shape) = (0, 0);
     let mut out = Vec::new();
+    let mut last_update = Instant::now() - Duration::from_secs(1);
     loop {
-        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked, offer_sound, offer_mic, h264) = {
+        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked, offer_sound, offer_mic, h264, fences, level) = {
             let mut s = shared.lock().unwrap();
             if s.gone {
                 return Ok(());
@@ -944,6 +1072,8 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
                 s.encodings.contains(&ENC_QEMU_AUDIO) && !s.sound_offered,
                 s.encodings.contains(&ENC_ENT_MICROPHONE) && !s.mic_offered,
                 s.encodings.contains(&ENC_OPEN_H264),
+                s.encodings.contains(&ENC_FENCE),
+                Level::of(&s.encodings),
             )
         };
         // A refused size request is answered straight away, with the
@@ -969,6 +1099,12 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
             continue;
         };
         let request = request.unwrap();
+        // Less data: not more than so many pictures a second.
+        let since = last_update.elapsed();
+        if since < level.min_interval() {
+            std::thread::sleep(level.min_interval() - since);
+            continue;
+        }
         let new_size = frame.width != width || frame.height != height;
         if new_size && !desktop_size && !ext {
             bail!("the screen size changed and the viewer cannot follow");
@@ -1016,16 +1152,16 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
         };
         if request.incremental && !new_size && !rects.is_empty() && !(still && !video.on) {
             let changed: usize = rects.iter().map(|r| r.2 * r.3).sum();
-            video.observe(changed as f64 / (frame.width * frame.height) as f64, h264);
+            video.observe(changed as f64 / (frame.width * frame.height) as f64, h264, level);
         }
         // Moving pictures: the screen in H.264 (an even size), and the odd
         // column or row, if any, in ZRLE.
         let mut h264_rect: Option<(usize, usize, Vec<Vec<u8>>, u32)> = None;
         if video.on && !rects.is_empty() {
             let (w, h) = (frame.width & !1, frame.height & !1);
-            if video.encoder.as_ref().is_none_or(|e| (e.width, e.height) != (w, h)) {
+            if video.encoder.as_ref().is_none_or(|e| (e.width, e.height) != (w, h) || e.share != level.h264_share()) {
                 video.encoder = None;
-                match crate::h264::Encoder::new(w, h) {
+                match crate::h264::Encoder::new(w, h, level.h264_share()) {
                     Ok(e) => video.encoder = Some(e),
                     Err(e) => {
                         eprintln!("H.264: {e:#}");
@@ -1127,7 +1263,15 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
         }
         traffic.sent(Out::Picture, out.len());
         traffic.update(h264_rect.is_some(), frame.width, frame.height, server.viewers.scale());
+        // A large update: a fence straight behind it tells how long it
+        // took to get through (the throughput).
+        let fence = if fences { traffic.quality.train_fence(out.len()) } else { None };
+        if let Some(f) = &fence {
+            traffic.sent(Out::Other, f.len());
+            out.extend_from_slice(f);
+        }
         writer.lock().unwrap().write_all(&out)?;
+        last_update = Instant::now();
         sent = Some(frame);
     }
 }
@@ -1207,6 +1351,17 @@ fn changed_areas(old: &Frame, new: &Frame) -> Vec<(usize, usize, usize, usize)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picture_quality_levels() {
+        assert_eq!(Level::of(&[ENC_ZRLE]), Level::Balanced);
+        // noVNC's default, 6.
+        assert_eq!(Level::of(&[ENC_ZRLE, -26, -250]), Level::Balanced);
+        assert_eq!(Level::of(&[-23]), Level::Best);
+        assert_eq!(Level::of(&[-30]), Level::LessData);
+        // Not quality levels: compression levels (-256..), others.
+        assert_eq!(Level::of(&[-256, -33, -22]), Level::Balanced);
+    }
 
     #[test]
     fn viewers_note_keeps_since_when_the_size_changes() {
@@ -1482,7 +1637,7 @@ mod tests {
             })
             .flat_map(|v| v.to_le_bytes())
             .collect();
-        let mut out = OpusOut::new().unwrap();
+        let mut out = OpusOut::new(128_000).unwrap();
         let mut msg = Vec::new();
         out.push(&pcm, &mut msg).unwrap();
         let packets = |msg: &[u8]| {

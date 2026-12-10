@@ -71,7 +71,7 @@ pub fn client_value(fields: &[(&str, &str)]) -> String {
 
 /// What the agent counted for a connection (stage 10): numbers, kept in
 /// the records under these names.
-pub const TRAFFIC_NUMBERS: [&str; 16] = [
+pub const TRAFFIC_NUMBERS: [&str; 18] = [
     "out_picture",
     "out_sound",
     "out_clipboard",
@@ -88,7 +88,13 @@ pub const TRAFFIC_NUMBERS: [&str; 16] = [
     "peak_in",
     "peak10_out",
     "seconds",
+    "rtt_count",
+    "throughput_count",
 ];
+
+/// The connection's quality (stage 10.3): round trips in ms (lowest,
+/// median, 90 %) and the median throughput in kbit/s, with decimals.
+pub const QUALITY_NUMBERS: [&str; 4] = ["rtt_min", "rtt_median", "rtt_p90", "throughput"];
 
 /// The agent's counts for entanglement-connect `pid`'s connection.
 pub fn traffic_file(user: &User, pid: u32) -> PathBuf {
@@ -101,6 +107,11 @@ pub fn parse_traffic(text: &str) -> BTreeMap<String, String> {
     let k = parse_keys(text);
     let mut t: BTreeMap<String, String> =
         TRAFFIC_NUMBERS.iter().filter_map(|n| Some((n.to_string(), k.get(*n)?.trim().parse::<u64>().ok()?.to_string()))).collect();
+    for n in QUALITY_NUMBERS {
+        if let Some(v) = k.get(n).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0 && *v < 1e9) {
+            t.insert(n.to_string(), format!("{}", (v * 10.0).round() / 10.0));
+        }
+    }
     if let Some(sizes) = k.get("sizes") {
         let ok = |s: &&str| s.len() <= 16 && s.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == '@');
         let sizes: Vec<&str> = sizes.split_whitespace().filter(ok).take(20).collect();
@@ -251,6 +262,9 @@ impl Note {
                     r.insert("sizes".into(), json!(v.split(' ').collect::<Vec<_>>()));
                 }
                 "final" | "seconds" => {}
+                _ if QUALITY_NUMBERS.contains(&k.as_str()) => {
+                    r.insert(k.clone(), json!(v.parse::<f64>().unwrap_or(0.0)));
+                }
                 _ => {
                     r.insert(k.clone(), json!(v.parse::<u64>().unwrap_or(0)));
                 }
@@ -368,10 +382,10 @@ mod tests {
             size_start: "1920x1080".into(),
             scale_start: "150".into(),
             client: parse_client("viewer=web;browser=Firefox 140;h264=yes"),
-            traffic: parse_traffic("out_picture = 123456\nin_input = 99\nbogus = 1\npeak_out = x\nsizes = 1280x800@100 1920x1080@150 rm;-rf\nfinal = yes\n"),
+            traffic: parse_traffic("out_picture = 123456\nin_input = 99\nbogus = 1\npeak_out = x\nsizes = 1280x800@100 1920x1080@150 rm;-rf\nfinal = yes\nrtt_median = 12.34\nrtt_p90 = NaN\nthroughput = -5\nrtt_count = 7\n"),
             ..Default::default()
         };
-        assert_eq!(n.traffic.len(), 4);
+        assert_eq!(n.traffic.len(), 6);
         assert_eq!(Note::parse(&n.to_text()), n);
         // Still open: the session's end is used.
         let r = n.record("alice", "c3", 1600, "logged out from the desktop");
@@ -381,6 +395,8 @@ mod tests {
         assert_eq!((r["out_picture"].as_u64(), r["in_input"].as_u64()), (Some(123456), Some(99)));
         assert_eq!(r["sizes"], json!(["1280x800@100", "1920x1080@150"]));
         assert!(r.get("final").is_none() && r.get("peak_out").is_none());
+        assert_eq!((r["rtt_median"].as_f64(), r["rtt_count"].as_u64()), (Some(12.3), Some(7)));
+        assert!(r.get("rtt_p90").is_none() && r.get("throughput").is_none());
         n.ended = 1300;
         n.ended_by = "disconnected".into();
         let r = n.record("alice", "c3", 1600, "x");

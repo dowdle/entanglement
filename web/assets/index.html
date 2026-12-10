@@ -58,11 +58,24 @@
     <button id="sound" role="menuitemcheckbox" aria-checked="true">Play Sound</button>
     <button id="microphone" role="menuitemcheckbox" aria-checked="false">Use Microphone</button>
     <button id="ctrl-alt-del">Send Ctrl+Alt+Del</button>
+    <label>Picture quality
+      <select id="picture">
+        <option value="9">Best</option>
+        <option value="6">Balanced</option>
+        <option value="2">Less data (slow connections)</option>
+      </select>
+    </label>
     <label>Clipboard
       <textarea id="clipboard" rows="4" spellcheck="false" placeholder="Text copied in the session shows here; text typed here goes to the session's clipboard."></textarea>
     </label>
     <button id="send-clipboard">Send to the Session's Clipboard</button>
     <hr>
+    <div id="quality" hidden title="Measured by the server every second: the round trip is how long it takes for what you do to reach the session and its answer to come back.">
+      Connection: <strong id="quality-word"></strong>
+      <div id="quality-meaning" class="quality-note"></div>
+      <div id="quality-figures" class="quality-note"></div>
+      <hr>
+    </div>
     <button id="disconnect">Disconnect</button>
     <button id="logout">Log Out of the Session…</button>
   </div>

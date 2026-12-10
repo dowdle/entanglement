@@ -790,21 +790,59 @@ connections feel quicker. In four parts:
   User's Guide 4.1 and 4.3 say how. Tested on EL10: typing and video go
   as H.264 (video at 1920×1080: 2.2 Mbit/s instead of about 200).
 
-### 10.3 Connection quality — not started
-- Round-trip time and throughput per connection (for example with RFB's
-  Fence and ContinuousUpdates extensions, WebSocket ping/pong in the web
-  page, TCP statistics from the kernel), shown in the client and on the
-  web page and kept in the records.
+### 10.3 Connection quality — done 2026-12-09 (not released yet)
+- The agent measures each connection with RFB fences (pseudo-encoding
+  -312), which Entanglement's client, noVNC (1.4–1.6) and TigerVNC
+  answer: a plain fence once a second gives the round trip (network, SSH
+  and the viewer reading what was ahead); a fence straight behind an
+  update of 64 KiB or more, with nothing else waiting, comes back later
+  by the time the update took, which gives the throughput (update size
+  over the extra time; under 2 ms it is "more than"). No throughput until
+  a plain round trip is known.
+- Viewers that ask ("Ent" 6, -0x456e7406) get the figures every two
+  seconds as `key=value` text (rtt, rtt_low, throughput, throughput_more,
+  sending). The client's menu has **Connection Quality** (a word —
+  Good, Good for office work, Usable, Slow — and the figures, live); the
+  web page's menu shows the same (quality.js teaches noVNC the message).
+- The records keep rtt_min, rtt_median, rtt_p90, rtt_count, throughput
+  (median) and throughput_count; `entanglement-admin bandwidth` has
+  **round trip** and **throughput** columns.
+- Tested in the Fedora VM, also over tc netem on the loopback (25 ms each
+  way, 10 Mbit/s): round trip 51–53 ms, throughput 9.7–9.9 Mbit/s; ZRLE
+  video over it pushes the round trip to 0.3–0.8 s (queued pictures).
+- **Picture quality chosen by hand** (asked for 2026-12-09): Best,
+  Balanced (the default) or Less Data in the client's menu and the web
+  page's, remembered. Sent as the standard quality-level pseudo-encoding
+  (-32..-23; noVNC's `qualityLevel`, TigerVNC's quality), so other
+  viewers' settings work too: 8–9 best, 4–7 balanced, 0–3 less data.
+  Best: H.264 only for steady motion (12 updates and 4 screens' worth a
+  second; scrolling stays lossless), twice the bit rate. Less data: at most
+  15 pictures a second, H.264 sooner (3 updates, a quarter screen), 0.35×
+  the bit rate, Opus at 48 kbit/s. Measured at 1920×1080: video 1.46 →
+  0.62 Mbit/s, ZRLE video 194 → 57 Mbit/s, web reading 1.5–1.7 → 0.69
+  Mbit/s; Best's web reading 2.1 Mbit/s with 1 % H.264 (Balanced 33 %).
+  The agent logs a viewer's change ("viewer asks for picture quality").
+- Not done: TCP statistics from the kernel (the agent only sees a Unix
+  socket; sshd and entanglement-web hold the TCP ones), and WebSocket
+  ping/pong (the fences already measure the whole way).
 
 ### 10.4 Slow connections — not started
 - Find out what helps interactivity most and let it adjust by itself as
-  the measured quality changes (with a manual override in the client and
-  the web page): a lower H.264 bit rate or frame rate, a lossy encoding
+  the measured quality changes (an "Automatic" picture quality beside the
+  manual ones from 10.3): a lower H.264 bit rate or frame rate, a lossy encoding
   instead of ZRLE where H.264 is missing (EL10 without RPM Fusion), fewer frames while the
   network is backed up instead of queuing them, a lower Opus bit rate for
   sound.
 - Test on slowed-down links (tc netem: limited bandwidth, delay, loss)
-  between the VMs and the host.
+  between the VMs and the host. (tc netem on a VM's loopback works for
+  ssh-to-localhost tests: `tc qdisc add dev lo root netem delay 25ms rate
+  10mbit limit 10000`.)
+- **The round trip caps the frame rate:** a viewer asks for the next
+  update only when one has arrived, so at most one picture goes per round
+  trip (H.264 video at 1920×1080 over a 50 ms round trip: about 15
+  pictures a second instead of 60). ContinuousUpdates (pseudo-encoding
+  -313; noVNC and TigerVNC take it) or asking ahead in the client would
+  lift that, with the fences (10.3) to keep from flooding a slow link.
 - x264 (Enterprise Linux, from RPM Fusion) sends 3–4 times what
   OpenH264 does while typing (EL10: about 0.7 Mbit/s at 1920×1080 against
   0.18 on Fedora); constant quality instead of a constant bit rate did not

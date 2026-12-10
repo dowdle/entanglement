@@ -470,6 +470,8 @@ the title bar:
 | **Play Sound** | plays the session's sound on this computer (on by default) |
 | **Use Microphone** | lets applications in the session use this computer's microphone (off by default) |
 | **Share Clipboard** | copy and paste between this computer and the session (on by default) |
+| **Picture Quality** | Best, Balanced or Less Data: what to favour, a sharp picture or less data (6.12) |
+| **Connection Quality** | shows how good the connection to the server is (6.11) |
 | **Send F8** | sends the menu key itself to the session |
 | **Share a Folder…** | shares a folder of this computer with the session |
 | **Stop Sharing the Folder** | stops sharing it |
@@ -561,6 +563,57 @@ folder sharing and keyboard-layout following are available only in the
 Entanglement client. With other viewers, the session's keyboard layout
 should match your keyboard.
 
+### 6.11 Connection quality
+
+**Connection Quality** in the menu shows how the connection is doing,
+measured by the server every second and updated while the window is
+open:
+
+- **Round trip:** how long it takes for what you do (a key, a click) to
+  reach the session and for the screen's answer to come back. On a
+  local network it is a few milliseconds.
+- **Throughput:** roughly how fast pictures get through, measured when
+  the screen changes a lot. On a fast network it shows as "more than" a
+  figure: the connection was faster than the measurement can tell.
+- **Sending now:** what the server is sending at the moment.
+
+And a word for it:
+
+| Word | Round trip | What it feels like |
+|---|---|---|
+| **Good** | under 40 ms | typing and the pointer respond at once |
+| **Good for office work** | under 40 ms | as above, but the throughput is under 3 Mbit/s: video will be jerky |
+| **Usable** | 40–120 ms | a slight delay when typing |
+| **Slow** | over 120 ms | typing and the pointer respond late |
+
+A slow round trip usually comes from Wi-Fi, a mobile connection or a
+long distance to the server; a wired connection, or a server closer to
+you, helps. The round trip also grows while a lot is being sent (a video
+over a slow connection), because the screen's pictures queue up. Servers
+measure the connection from Entanglement 0.1.11 on. TigerVNC and other
+viewers are measured too (the administrator sees it in the connection
+records), but cannot show it.
+
+### 6.12 Picture quality
+
+**Picture Quality** in the menu chooses what to favour. The choice takes
+effect at once and is remembered for the next connection:
+
+| Choice | What it does | Use it for |
+|---|---|---|
+| **Best** | keeps the picture sharp (lossless) while scrolling and dragging windows; video gets twice the usual bit rate | a fast local network |
+| **Balanced** | the usual: sharp still pictures, compressed video for anything that moves a lot (the default) | most connections |
+| **Less Data (Slow Connections)** | at most 15 pictures a second, compressed video sooner and at a third of the bit rate, lighter sound | Wi-Fi, mobile or home connections, or when Connection Quality says Slow |
+
+Less Data sends roughly half as much while reading web pages or watching
+a video, and a third as much for video where H.264 is not available.
+Still pictures stay sharp with every choice: once the screen stops
+changing, it is sent again without loss.
+
+In the web page, the menu's **Picture quality** does the same. Other VNC
+viewers' quality settings (TigerVNC's, for example) are followed too:
+their quality levels 8–9 are Best, 4–7 Balanced and 0–3 Less Data.
+
 ## 7. Using Entanglement in a web browser
 
 If your administrator has turned on web access, go to:
@@ -603,6 +656,8 @@ The small tab at the **top center** of the page opens the menu:
 | **Use Microphone** | lets applications in the session use the browser's microphone. The browser asks your permission first; 🎙 on the menu tab shows when it is in use. |
 | **Send Ctrl+Alt+Del** | sends that key combination, which the browser or your computer would otherwise catch |
 | **Clipboard** | a box showing text copied in the session; text typed or pasted here goes to the session with **Send to the Session's Clipboard** |
+| **Picture quality** | Best, Balanced or Less data (slow connections): see 6.12 |
+| **Connection** | how good the connection to the server is: the round trip, the throughput and what is being sent now (see 6.11) |
 | **Disconnect** | closes the connection; your session keeps running |
 | **Log Out of the Session…** | ends the session (unsaved work is lost) |
 
@@ -794,10 +849,10 @@ server's network:
 
 ```
 $ sudo entanglement-admin bandwidth
-size                connections  time         average     busy (typical)  busy (most)  peak         in (average)
-------------------  -----------  -----------  ----------  --------------  -----------  -----------  ------------
-1280x800            14           11 h 20 min  310 kbit/s  2.1 Mbit/s      5.8 Mbit/s   16.2 Mbit/s  1.9 kbit/s
-1920x1080 at 150 %  9            8 h 05 min   540 kbit/s  3.6 Mbit/s      9.4 Mbit/s   24.0 Mbit/s  2.4 kbit/s
+size                connections  time         average     busy (typical)  busy (most)  peak         in (average)  round trip  throughput
+------------------  -----------  -----------  ----------  --------------  -----------  -----------  ------------  ----------  -----------
+1280x800            14           11 h 20 min  310 kbit/s  2.1 Mbit/s      5.8 Mbit/s   16.2 Mbit/s  1.9 kbit/s    4.2 ms      85.0 Mbit/s
+1920x1080 at 150 %  9            8 h 05 min   540 kbit/s  3.6 Mbit/s      9.4 Mbit/s   24.0 Mbit/s  2.4 kbit/s    38 ms       12.4 Mbit/s
 ```
 
 The figures are from the server to the viewer, except the last column.
@@ -806,8 +861,13 @@ almost nothing is sent). **Busy** is a connection's busiest ten seconds:
 **typical** for the middle connection, **most** for the busiest one; it
 is what to plan for when several people are busy at once. **Peak** is the
 busiest single second, usually the first picture after connecting.
+**Round trip** and **throughput** say how good the connections were
+(6.11): the middle connection's typical round trip, and its throughput
+(on fast networks a lower bound). `--by user` shows who has slow
+connections, for example people working over Wi-Fi or from home.
 `--by viewer`, `--by encoding` (H.264 or ZRLE) or `--by user` groups them
-differently. Servers record these figures from 0.1.10 on.
+differently. Servers record these figures from 0.1.10 on, the round trip
+and throughput from 0.1.11 on.
 
 All three take the same options: `--since` and
 `--until` take a day (`2026-11-01`) or a number of days ago (`7d`; `0d`
@@ -838,6 +898,8 @@ keeps, for each connection:
 - how much data went each way, by kind (picture, sound, clipboard,
   files, keyboard and mouse, microphone), how many pictures were sent and
   how many as H.264 video, and the busiest moments;
+- how good the connection was: its round trips (the lowest, the typical
+  one and the slow moments) and its throughput (6.11);
 - how the connection ended;
 - with the Entanglement client: its version and your computer's system
   (such as "Fedora Linux 45");
@@ -1009,6 +1071,12 @@ Entanglement is made of a few small programs, written in Rust:
   client draws the pointer locally and it moves without delay.
 - **Resizing:** when the client's window changes size, the agent changes
   the size of the virtual monitor.
+- **Connection quality:** once a second the agent sends a VNC *fence*, a
+  marker the viewer sends straight back once it has read everything
+  before it; the time that takes is the round trip. A fence right behind
+  a large picture comes back later by the time the picture took to get
+  through, which gives the throughput. The client and the web page show
+  the results; the connection records keep them.
 - **Extras in the same stream:** sound (Opus-compressed, both ways),
   clipboard text, the keyboard layout and shared folders travel as
   extension messages inside the same VNC connection, so they need no

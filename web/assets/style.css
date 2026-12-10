@@ -40,3 +40,6 @@ dialog ul { margin: 0; padding-left: 1.2em; }
 dialog li { margin: .2em 0; }
 dialog .muted { color: var(--muted); }
 [hidden] { display: none !important; }
+#quality { padding: .2em .6em; }
+.quality-note { color: var(--muted); font-size: .9em; white-space: pre-line; margin-top: .2em; }
+#picture { display: block; width: 100%; margin-top: .3em; }

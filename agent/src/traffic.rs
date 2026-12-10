@@ -46,6 +46,8 @@ pub struct Traffic {
     file: Option<PathBuf>,
     start: Instant,
     state: Mutex<State>,
+    /// Round trips and throughput (stage 10.3), kept with the numbers.
+    pub quality: crate::quality::Quality,
 }
 
 #[derive(Default)]
@@ -114,13 +116,13 @@ impl Traffic {
                 .unwrap_or(false)
         };
         let file = pid.filter(|p| noted(*p)).map(|p| dir.join("traffic").join(p.to_string()));
-        Traffic { file, start: Instant::now(), state: Mutex::default() }
+        Traffic { file, start: Instant::now(), state: Mutex::default(), quality: Default::default() }
     }
 
     /// Counts nothing (for tests, and viewers with no record).
     #[cfg(test)]
     pub fn none() -> Traffic {
-        Traffic { file: None, start: Instant::now(), state: Mutex::default() }
+        Traffic { file: None, start: Instant::now(), state: Mutex::default(), quality: Default::default() }
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
@@ -156,7 +158,16 @@ impl Traffic {
         });
     }
 
+    /// What was sent lately (kbit/s): the last three whole seconds.
+    pub fn sending_kbit(&self) -> f64 {
+        self.with(|s| {
+            let last3: u64 = (1..=3).filter(|d| s.second >= *d).map(|d| s.window[((s.second - d) % 10) as usize]).sum();
+            last3 as f64 * 8.0 / 3.0 / 1000.0
+        })
+    }
+
     pub fn text(&self, last: bool) -> String {
+        let quality: String = self.quality.record().into_iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
         self.with(|s| {
             let mut t = String::new();
             for (name, n) in OUT_NAMES.iter().zip(s.out).chain(IN_NAMES.iter().zip(s.inp)) {
@@ -166,6 +177,7 @@ impl Traffic {
             let (po, pi) = (s.peak_out.max(s.second_out), s.peak_in.max(s.second_in));
             t += &format!("updates = {}\nh264_updates = {}\npeak_out = {po}\npeak_in = {pi}\npeak10_out = {}\n", s.updates, s.h264_updates, s.peak10());
             t += &format!("seconds = {}\nsizes = {}\n", self.start.elapsed().as_secs(), s.sizes.join(" "));
+            t += &quality;
             if last {
                 t += "final = yes\n";
             }

@@ -408,7 +408,8 @@ fn records_report(cmd: &str, args: &[String]) -> Result<()> {
         let out: Value = if cmd == "bandwidth" {
             json!(bandwidth_groups(&rows, &q.by).into_iter().map(|(k, g)| json!({q.by.as_str(): k, "connections": g.connections,
                 "seconds": g.seconds, "bytes_out": g.bytes_out, "bytes_in": g.bytes_in, "peak_out": g.peak_out, "peak_in": g.peak_in,
-                "typical_busy_out": g.typical_busy_out(), "most_busy_out": g.most_busy_out()})).collect::<Vec<_>>())
+                "typical_busy_out": g.typical_busy_out(), "most_busy_out": g.most_busy_out(),
+                "round_trip_ms": median(&g.rtts), "throughput_kbit": median(&g.throughputs)})).collect::<Vec<_>>())
         } else if cmd == "usage" {
             let table = usage_rows(&rows, &q.by);
             json!(table[1..].iter().map(|r| json!({q.by.as_str(): r[0], "connections": r[1].parse::<u64>().unwrap_or(0),
@@ -477,6 +478,17 @@ struct Group {
     peak_in: u64,
     /// The busiest ten seconds out (bytes in them), each connection's.
     busy_out: Vec<u64>,
+    /// Each connection's median round trip (ms) and throughput (kbit/s),
+    /// where measured (servers from 0.1.11 on).
+    rtts: Vec<f64>,
+    throughputs: Vec<f64>,
+}
+
+/// The middle value (the lower one of two).
+fn median(v: &[f64]) -> Option<f64> {
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    v.get(v.len().checked_sub(1)? / 2).copied()
 }
 
 impl Group {
@@ -520,12 +532,14 @@ fn bandwidth_groups(rows: &[&Value], by: &str) -> std::collections::BTreeMap<Str
         g.peak_out = g.peak_out.max(peak);
         g.peak_in = g.peak_in.max(r["peak_in"].as_u64().unwrap_or(0));
         g.busy_out.push(busy);
+        g.rtts.extend(r["rtt_median"].as_f64());
+        g.throughputs.extend(r["throughput"].as_f64());
     }
     groups
 }
 
 fn bandwidth_rows(rows: &[&Value], by: &str) -> Vec<Vec<String>> {
-    let mut out = vec![[by, "connections", "time", "average", "busy (typical)", "busy (most)", "peak", "in (average)"].map(String::from).to_vec()];
+    let mut out = vec![[by, "connections", "time", "average", "busy (typical)", "busy (most)", "peak", "in (average)", "round trip", "throughput"].map(String::from).to_vec()];
     for (k, g) in bandwidth_groups(rows, by) {
         let secs = g.seconds.max(1) as f64;
         out.push(vec![
@@ -537,6 +551,8 @@ fn bandwidth_rows(rows: &[&Value], by: &str) -> Vec<Vec<String>> {
             rate_text(g.most_busy_out() as f64),
             rate_text(g.peak_out as f64),
             rate_text(g.bytes_in as f64 / secs),
+            median(&g.rtts).map_or("—".into(), |m| if m < 10.0 { format!("{m:.1} ms") } else { format!("{m:.0} ms") }),
+            median(&g.throughputs).map_or("—".into(), |t| rate_text(t * 1000.0 / 8.0)),
         ]);
     }
     out
@@ -620,6 +636,8 @@ mod tests {
         }
         o.insert("size_end".into(), json!("1920x1080"));
         o.insert("scale_end".into(), json!("150"));
+        o.insert("rtt_median".into(), json!(23.4));
+        o.insert("throughput".into(), json!(45000.0));
         let mut b = conn("bob", 2000, 50, "web", "gnome");
         let o = b.as_object_mut().unwrap();
         for (k, v) in [("out_picture", 100_000), ("peak_out", 10_000), ("h264_updates", 0)] {
@@ -630,7 +648,9 @@ mod tests {
         let sel: Vec<&Value> = all.iter().collect();
         let t = bandwidth_rows(&sel, "size");
         assert_eq!(t[1][0], "1280x800");
-        assert_eq!(t[2][..], ["1920x1080 at 150 %", "1", "1 min", "100 kbit/s", "2.0 Mbit/s", "2.0 Mbit/s", "4.0 Mbit/s", "1.0 kbit/s"].map(String::from));
+        assert_eq!(t[2][..], ["1920x1080 at 150 %", "1", "1 min", "100 kbit/s", "2.0 Mbit/s", "2.0 Mbit/s", "4.0 Mbit/s", "1.0 kbit/s", "23 ms", "45.0 Mbit/s"].map(String::from));
+        // bob's server did not measure the connection.
+        assert_eq!(t[1][8..], ["—", "—"]);
         // bob's record has no peak10_out: his busiest second stands in.
         assert_eq!(t[1][4], "80 kbit/s");
         let e = bandwidth_rows(&sel, "encoding");

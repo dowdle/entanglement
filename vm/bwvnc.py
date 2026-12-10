@@ -25,6 +25,8 @@ p.add_argument("--size", default="1920x1080")
 p.add_argument("--h264", default="yes")
 p.add_argument("--workload", default="idle")
 p.add_argument("--seconds", type=int, default=60)
+p.add_argument("--level", type=int, help="picture quality level 0-9 (9 best, 6 balanced, 2 less data)")
+p.add_argument("--quality", default="yes", help="answer fences and take the quality message (stage 10.3)")
 a = p.parse_args()
 W, H = map(int, a.size.split("x"))
 DIR = "/tmp/bw"
@@ -93,7 +95,10 @@ sw, sh = u16(), u16()
 read(16)
 read(u32())
 
-encodings = ([50] if a.h264 == "yes" else []) + [16, -223, -308, -314]
+encodings = ([50] if a.h264 == "yes" else []) + [16, -223, -308, -314] + ([-312, -0x456e7406] if a.quality == "yes" else [])
+if a.level is not None:
+    encodings.append(-32 + a.level)
+quality = {"fences": 0, "last": None}
 send(struct.pack(">BxH", 2, len(encodings)) + b"".join(struct.pack(">i", e) for e in encodings))
 send(struct.pack(">BxHHBx", 251, W, H, 1) + struct.pack(">IHHHHI", 0, 0, 0, W, H, 0))
 send(struct.pack(">BBHHHH", 3, 0, 0, 0, W, H))
@@ -134,6 +139,16 @@ def reader():
                 pass
             elif t == 3:
                 read(3); read(abs(s32()))
+            elif t == 248:
+                read(3); flags = u32(); payload = read(u8())
+                if flags & (1 << 31):
+                    send(struct.pack(">BxxxIB", 248, flags & 3, len(payload)) + payload)
+                    quality["fences"] += 1
+            elif t == 230:
+                op = u8(); read(2)
+                if op != 9:
+                    raise ValueError(f"Entanglement message {op}")
+                quality["last"] = read(u32()).decode()
             else:
                 raise ValueError(f"message {t}")
     except Exception as e:
@@ -214,13 +229,14 @@ bins = [count.bins.get(s, 0) for s in range(s0, s1)]
 ups = [(t, h) for t, h in count.updates if start <= t < end]
 busy10 = max((sum(bins[i:i + 10]) for i in range(max(1, len(bins) - 9))), default=0) / 10
 print(json.dumps({
-    "workload": a.workload, "size": f"{W}x{H}", "got": f"{got[0]}x{got[1]}", "h264": a.h264,
+    "workload": a.workload, "level": a.level, "size": f"{W}x{H}", "got": f"{got[0]}x{got[1]}", "h264": a.h264,
     "seconds": len(bins), "bytes": sum(bins),
     "average_kbit": round(sum(bins) * 8 / max(1, len(bins)) / 1000),
     "busy10_kbit": round(busy10 * 8 / 1000),
     "peak_kbit": round(max(bins, default=0) * 8 / 1000),
     "fps": round(len(ups) / max(1, end - start), 1),
     "h264_share": round(sum(1 for _, h in ups if h) / max(1, len(ups)), 2),
+    **({"fences": quality["fences"], "quality": quality["last"]} if a.quality == "yes" else {}),
 }))
 sys.stdout.flush()
 stop_apps()
