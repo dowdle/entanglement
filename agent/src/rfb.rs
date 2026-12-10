@@ -214,6 +214,15 @@ impl Level {
         }
     }
 
+    /// JPEG's quality, for viewers without H.264.
+    fn jpeg_quality(self) -> u8 {
+        match self {
+            Level::Best => 85,
+            Level::LessData => 45,
+            _ => 70,
+        }
+    }
+
     fn opus_bitrate(self) -> i32 {
         match self {
             Level::LessData => 48_000,
@@ -299,11 +308,14 @@ struct Video {
     encoder: Option<crate::h264::Encoder>,
     /// The encoder failed: ZRLE only from now on.
     failed: bool,
+    /// JPEG failed: not again for this viewer.
+    jpeg_failed: bool,
 }
 
 impl Video {
     /// An update changed `share` of the screen.
-    fn observe(&mut self, share: f64, h264: bool, level: Level) {
+    /// `lossy`: H.264 or JPEG can be sent.
+    fn observe(&mut self, share: f64, lossy: bool, level: Level) {
         let now = Instant::now();
         self.last_change = Some(now);
         self.recent.push_back((now, share));
@@ -312,9 +324,9 @@ impl Video {
         }
         let (updates, area) = level.video_threshold();
         let busy = self.recent.len() >= updates && self.recent.iter().map(|r| r.1).sum::<f64>() >= area;
-        if busy && !self.on && h264 && !self.failed && crate::h264::encoder().is_some() {
+        if busy && !self.on && lossy {
             if crate::trace() {
-                eprintln!("moving pictures: H.264");
+                eprintln!("moving pictures: lossy");
             }
             self.on = true;
         }
@@ -1126,7 +1138,7 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
     // What automatic picture quality last meant (Auto: not yet).
     let mut auto_level = Level::Auto;
     loop {
-        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked, offer_sound, offer_mic, h264, fences, level, continuous) = {
+        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked, offer_sound, offer_mic, h264, fences, level, continuous, tight) = {
             let mut s = shared.lock().unwrap();
             if s.gone {
                 return Ok(());
@@ -1148,6 +1160,8 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
                 s.encodings.contains(&ENC_FENCE),
                 Level::of(&s.encodings),
                 s.continuous,
+                // JPEG needs true colour of 24 bits in 32.
+                s.encodings.contains(&crate::jpeg::ENC_TIGHT) && s.format.true_colour && s.format.bits_per_pixel == 32 && s.format.depth == 24,
             )
         };
         // Automatic: balanced, or less data while the connection is slow.
@@ -1245,14 +1259,17 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
             }
             None => changed_areas(sent.as_ref().unwrap(), &frame),
         };
+        // Lossy pictures for movement: H.264, or else JPEG (Tight).
+        let use_h264 = h264 && !video.failed && crate::h264::encoder().is_some();
+        let use_jpeg = !use_h264 && tight && !video.jpeg_failed;
         if request.incremental && !new_size && !rects.is_empty() && !(still && !video.on) {
             let changed: usize = rects.iter().map(|r| r.2 * r.3).sum();
-            video.observe(changed as f64 / (frame.width * frame.height) as f64, h264, level);
+            video.observe(changed as f64 / (frame.width * frame.height) as f64, use_h264 || use_jpeg, level);
         }
         // Moving pictures: the screen in H.264 (an even size), and the odd
         // column or row, if any, in ZRLE.
         let mut h264_rect: Option<(usize, usize, Vec<Vec<u8>>, u32)> = None;
-        if video.on && !rects.is_empty() {
+        if video.on && !rects.is_empty() && use_h264 {
             let (w, h) = (frame.width & !1, frame.height & !1);
             if video.encoder.as_ref().is_none_or(|e| (e.width, e.height) != (w, h) || e.share != level.h264_share()) {
                 video.encoder = None;
@@ -1289,16 +1306,36 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
                 }
             }
         }
+        // Or JPEG: the changed area (as strips), in one go.
+        let mut jpeg: Option<(Vec<u8>, usize)> = None;
+        if video.on && !rects.is_empty() && use_jpeg {
+            let x0 = rects.iter().map(|r| r.0).min().unwrap();
+            let y0 = rects.iter().map(|r| r.1).min().unwrap();
+            let x1 = rects.iter().map(|r| r.0 + r.2).max().unwrap();
+            let y1 = rects.iter().map(|r| r.1 + r.3).max().unwrap();
+            let mut data = Vec::new();
+            match crate::jpeg::encode(&frame, (x0, y0, x1 - x0, y1 - y0), level.jpeg_quality(), &mut data) {
+                Ok(()) => {
+                    jpeg = Some((data, crate::jpeg::strips(x1 - x0)));
+                    rects.clear();
+                }
+                Err(e) => {
+                    eprintln!("JPEG: {e:#}");
+                    video.jpeg_failed = true;
+                    video.on = false;
+                }
+            }
+        }
         sent_pointer = pointer.serial;
         let size_rect = new_size || announce || answered;
-        if rects.is_empty() && h264_rect.is_none() && !size_rect && !shape_due && !offer_sound && !offer_mic {
+        if rects.is_empty() && h264_rect.is_none() && jpeg.is_none() && !size_rect && !shape_due && !offer_sound && !offer_mic {
             sent = Some(frame);
             continue;
         }
 
         out.clear();
         out.extend_from_slice(&[0, 0]);
-        let count = rects.len() + h264_rect.as_ref().map_or(0, |r| r.2.len()) + size_rect as usize + shape_due as usize + offer_sound as usize + offer_mic as usize;
+        let count = rects.len() + h264_rect.as_ref().map_or(0, |r| r.2.len()) + jpeg.as_ref().map_or(0, |j| j.1) + size_rect as usize + shape_due as usize + offer_sound as usize + offer_mic as usize;
         out.extend_from_slice(&(count as u16).to_be_bytes());
         if offer_mic {
             rect_header(&mut out, 0, 0, frame.width, frame.height, ENC_ENT_MICROPHONE);
@@ -1325,6 +1362,9 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
             if answered {
                 s.resize_asked = None;
             }
+        }
+        if let Some((data, _)) = &jpeg {
+            out.extend_from_slice(data);
         }
         if let Some((w, h, aus, flags)) = &h264_rect {
             // Open H.264: length, flags, then the H.264 data; one access
@@ -1353,11 +1393,11 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
         shared.lock().unwrap().request = None;
         if crate::trace() {
             let pixels: usize = rects.iter().map(|r| r.2 * r.3).sum();
-            let kind = if h264_rect.is_some() { "H.264" } else if encoding == ENC_ZRLE { "ZRLE" } else { "raw" };
+            let kind = if h264_rect.is_some() { "H.264" } else if jpeg.is_some() { "JPEG" } else if encoding == ENC_ZRLE { "ZRLE" } else { "raw" };
             eprintln!("update: {} areas, {pixels} pixels, {} bytes ({kind})", rects.len(), out.len());
         }
         traffic.sent(Out::Picture, out.len());
-        traffic.update(h264_rect.is_some(), frame.width, frame.height, server.viewers.scale());
+        traffic.update(h264_rect.is_some(), jpeg.is_some(), frame.width, frame.height, server.viewers.scale());
         // A large update: a fence straight behind it tells how long it
         // took to get through (the throughput).
         traffic.quality.sent_update(out.len());
@@ -1411,7 +1451,7 @@ fn ext_size_rect(out: &mut Vec<u8>, reason: u16, status: u16, w: usize, h: usize
     out.extend_from_slice(&0u32.to_be_bytes()); // flags
 }
 
-fn rect_header(out: &mut Vec<u8>, x: usize, y: usize, w: usize, h: usize, encoding: i32) {
+pub(crate) fn rect_header(out: &mut Vec<u8>, x: usize, y: usize, w: usize, h: usize, encoding: i32) {
     for v in [x, y, w, h] {
         out.extend_from_slice(&(v as u16).to_be_bytes());
     }

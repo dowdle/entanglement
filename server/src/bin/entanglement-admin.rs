@@ -518,7 +518,10 @@ fn bandwidth_groups(rows: &[&Value], by: &str) -> std::collections::BTreeMap<Str
                     _ => size.to_string(),
                 }
             }
-            "encoding" => if r["h264_updates"].as_u64().unwrap_or(0) > 0 { "H.264" } else { "ZRLE" }.to_string(),
+            "encoding" => {
+                let n = |k: &str| r[k].as_u64().unwrap_or(0);
+                if n("h264_updates") > 0 { "H.264" } else if n("jpeg_updates") > 0 { "JPEG" } else { "ZRLE" }.to_string()
+            }
             k => usage_key(r, k),
         };
         let g = groups.entry(key).or_default();
@@ -640,7 +643,7 @@ mod tests {
         o.insert("throughput".into(), json!(45000.0));
         let mut b = conn("bob", 2000, 50, "web", "gnome");
         let o = b.as_object_mut().unwrap();
-        for (k, v) in [("out_picture", 100_000), ("peak_out", 10_000), ("h264_updates", 0)] {
+        for (k, v) in [("out_picture", 100_000), ("peak_out", 10_000), ("h264_updates", 0), ("jpeg_updates", 3)] {
             o.insert(k.into(), json!(v));
         }
         o.insert("size_end".into(), json!("1280x800"));
@@ -654,7 +657,7 @@ mod tests {
         // bob's record has no peak10_out: his busiest second stands in.
         assert_eq!(t[1][4], "80 kbit/s");
         let e = bandwidth_rows(&sel, "encoding");
-        assert_eq!((e[1][0].as_str(), e[2][0].as_str()), ("H.264", "ZRLE"));
+        assert_eq!((e[1][0].as_str(), e[2][0].as_str()), ("H.264", "JPEG"));
         assert_eq!(history_rows(&sel, false)[1][8], "1.3 MB");
         assert_eq!((bytes_text(999), rate_text(125_000.0)), ("999 B".to_string(), "1.0 Mbit/s".to_string()));
     }

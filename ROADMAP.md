@@ -849,10 +849,18 @@ connections feel quicker. In four parts:
   updates keep the queue short); a ZRLE flood on 10 Mbit/s switches.
 - Throughput fences without continuous updates count only the last
   update (the viewer asked for it once the one before had arrived).
-- **Still to do:** a lossy encoding for viewers without H.264 (ZRLE
-  video on 10 Mbit/s stays at 1.6 pictures a second and a 0.25 s round
-  trip, Less Data or not): Tight with JPEG, which noVNC and TigerVNC
-  take, and the client would decode.
+- **JPEG for viewers without H.264 — done 2026-12-09:** Tight's JPEG
+  rectangles (encoding 7, control 0x90; `jpeg-encoder` in the agent, at
+  quality 85 / 70 / 45 for Best / Balanced / Less Data; strips at most
+  2048 wide) when moving pictures start and H.264 cannot be sent (no
+  encoder on the server, or the viewer lists no H.264); the client
+  decodes them (`zune-jpeg`), noVNC and TigerVNC do anyway. Records count
+  `jpeg_updates`; `bandwidth --by encoding` shows JPEG. 1920×1080 locally:
+  a video in Firefox 27 Mbit/s at 59 pictures a second (ZRLE: 212 at 41),
+  full screen 79; Less Data 4.7 and 12 at 12–14. Over 50 ms / 10 Mbit/s:
+  13.9 pictures a second instead of ZRLE's 1.6, round trip 72 ms instead
+  of 154. Seen on screen in the client (`--h264 off`) and noVNC (Firefox
+  with WebCodecs off).
 - (Planned:) find out what helps interactivity most and let it adjust by
   itself as the measured quality changes: a lower H.264 bit rate or frame
   rate, a lossy encoding

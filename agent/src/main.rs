@@ -11,6 +11,7 @@ mod frame;
 mod gnome;
 mod h264;
 mod input;
+mod jpeg;
 mod kde;
 mod keymap;
 mod layout;

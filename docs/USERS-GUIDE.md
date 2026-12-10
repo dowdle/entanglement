@@ -174,7 +174,8 @@ sudo dnf config-manager --set-enabled crb
 the server), for H.264 video. EL9 and EL10 have no H.264 encoder of their
 own;
 without one, moving pictures (video, scrolling, dragging windows) go as
-ZRLE, which needs 50 to 100 times the network for video. RPM Fusion
+JPEG, which needs about 15 to 20 times the network for video (or, to
+viewers that take neither, as ZRLE: 50 to 100 times). RPM Fusion
 (Free) has x264; with it on, the server package installs it
 (`gstreamer1-plugins-ugly`):
 
@@ -277,7 +278,7 @@ ffmpeg libraries (EPEL's cannot): with EPEL and RPM Fusion on (4.1),
 sudo dnf install --allowerasing ffmpeg-libs gstreamer1-plugin-libav
 ```
 
-Without them the client still works, and the server sends ZRLE instead.
+Without them the client still works, and the server sends JPEG instead.
 
 **Entanglement** then appears among the computer's applications.
 
@@ -607,7 +608,8 @@ effect at once and is remembered for the next connection:
 | **Less Data (Slow Connections)** | at most 15 pictures a second, compressed video sooner and at a third of the bit rate, lighter sound | Wi-Fi, mobile or home connections, or when Connection Quality says Slow |
 
 Less Data sends roughly half as much while reading web pages or watching
-a video, and a third as much for video where H.264 is not available.
+a video, and a sixth as much for video where H.264 is not available
+(JPEG, at up to 15 pictures a second).
 **Connection Quality** (6.11) shows which one is in effect, and whether
 Automatic chose it.
 
@@ -874,7 +876,8 @@ busiest single second, usually the first picture after connecting.
 (6.11): the middle connection's typical round trip, and its throughput
 (on fast networks a lower bound). `--by user` shows who has slow
 connections, for example people working over Wi-Fi or from home.
-`--by viewer`, `--by encoding` (H.264 or ZRLE) or `--by user` groups them
+`--by viewer`, `--by encoding` (H.264, JPEG or ZRLE: what the connection
+used for moving pictures) or `--by user` groups them
 differently. Servers record these figures from 0.1.10 on, the round trip
 and throughput from 0.1.11 on.
 
@@ -941,23 +944,32 @@ has an encoder):
 | A video in the web browser | 1.4 / 2.0 | 1.3 / 1.9 | 1.1 / 1.5 |
 | A video on the whole screen | 1.9 / 2.6 | 3.0 / 4.2 | 3.0 / 4.7 |
 
-Without H.264 (ZRLE only: other VNC viewers, or a server with no
-encoder; see 4.1):
+Without H.264 (a server with no encoder, see 4.1, or a viewer that
+cannot decode it), moving pictures go as JPEG; viewers that take neither
+get ZRLE only:
 
 | What the person does | 1280×800 | 1920×1080 | 2560×1440 |
 |---|---|---|---|
 | Typing in a document | 0.57 / 0.69 | 1.0 / 1.4 | 1.3 / 1.9 |
 | Reading web pages | 2.4 / 3.1 | 2.3 / 4.0 | 1.7 / 4.3 |
-| Any video | 150–210 | 150–210 | 150–210 |
+| A video in the web browser, JPEG | | 27 / 42 | |
+| A video on the whole screen, JPEG | | 79 / 117 | |
+| The same with Less Data (6.12) | | 4.7 / 7.4 and 12 / 17 | |
+| Any video, ZRLE | 150–210 | 150–210 | 150–210 |
+
+(JPEG at 1920×1080 only; it sends up to 60 pictures a second where the
+network allows, fewer on a slower one, and Automatic picture quality
+switches to Less Data when the network is full.)
 
 What this means:
 
 - **Office work and reading need little**: well under 1 Mbit/s on
   average, a few Mbit/s while scrolling. The first picture after
   connecting is a burst (up to about 20 Mbit/s for a second).
-- **Video needs H.264.** Without it video is sent as still pictures:
-  150–210 Mbit/s here, so on a real network it stutters and fills the
-  link. On Enterprise Linux, turn on RPM Fusion (4.1).
+- **Video needs H.264.** Without it video is sent as JPEG pictures,
+  15 to 20 times as much (27–79 Mbit/s here), or as lossless pictures
+  (150–210 Mbit/s) to viewers that take no JPEG, so on a real network it
+  stutters and fills the link. On Enterprise Linux, turn on RPM Fusion (4.1).
 - **H.264 caps itself** at about 3 bits per pixel each second: 3 Mbit/s
   at 1280×800, 6 at 1920×1080, 11 at 2560×1440. The test machines could
   not draw a full-screen video at 2560×1440 faster than 21 pictures a
@@ -1071,8 +1083,9 @@ Entanglement is made of a few small programs, written in Rust:
   much of the screen keeps changing (video, scrolling, a window being
   dragged) and both sides can, the agent switches to **H.264** video
   using GStreamer (hardware VA-API or NVIDIA encoders when available,
-  otherwise x264 or OpenH264), and sends a lossless picture again a moment
-  after the movement stops.
+  otherwise x264 or OpenH264), or else to **JPEG** pictures (Tight
+  encoding, which the client, noVNC and TigerVNC take), and sends a
+  lossless picture again a moment after the movement stops.
 - **Input:** keyboard and mouse events go to the compositor through
   Mutter's remote desktop interface on GNOME, and KWin's fake-input
   protocol on Plasma.

@@ -12,6 +12,7 @@ gstreamer = "0.24"
 gstreamer-app = "0.24"
 anyhow = "1"
 flate2 = "1"
+jpeg-encoder = { version = "0.7", features = ["simd"] }
 pipewire = { version = "0.10", features = ["v0_3_49"] }
 wayland-client = "0.31"
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }

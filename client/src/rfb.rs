@@ -13,6 +13,9 @@ use flate2::{Decompress, FlushDecompress};
 const ENC_RAW: i32 = 0;
 const ENC_ZRLE: i32 = 16;
 const ENC_OPEN_H264: i32 = 50;
+/// Tight, for its JPEG rectangles only: moving pictures from a server
+/// without H.264, or for a client without it (stage 10.4).
+const ENC_TIGHT: i32 = 7;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 const ENC_CURSOR_ALPHA: i32 = -314;
@@ -132,6 +135,35 @@ fn read_u32(r: &mut impl Read) -> Result<u32> {
     Ok(u32::from_be_bytes(b))
 }
 
+/// Tight's compact length: 1 to 3 bytes, 7 bits each, low ones first
+/// (the third has 8).
+fn read_compact_len(r: &mut impl Read) -> Result<usize> {
+    let mut n = 0;
+    for i in 0..3 {
+        let b = read_u8(r)? as usize;
+        if i == 2 {
+            return Ok(n | b << 14);
+        }
+        n |= (b & 0x7f) << (7 * i);
+        if b & 0x80 == 0 {
+            break;
+        }
+    }
+    Ok(n)
+}
+
+/// A JPEG picture `w` × `h` as B, G, R, A.
+fn decode_jpeg(data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
+    use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::BGRA);
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(data, options);
+    let px = d.decode().map_err(|e| anyhow::anyhow!("a JPEG picture the client cannot read: {e:?}"))?;
+    if d.dimensions() != Some((w, h)) || px.len() != w * h * 4 {
+        bail!("a JPEG picture of the wrong size");
+    }
+    Ok(px)
+}
+
 fn read_vec(r: &mut impl Read, len: usize) -> Result<Vec<u8>> {
     let mut v = vec![0u8; len];
     r.read_exact(&mut v)?;
@@ -197,7 +229,7 @@ pub fn setup(width: usize, height: usize) -> Vec<u8> {
 /// SetEncodings: what the client takes, and the picture quality (sent
 /// again when that changes).
 pub fn set_encodings() -> Vec<u8> {
-    let mut encodings = vec![ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_OPUS, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES, ENC_ENT_LAYOUT, ENC_ENT_SCALE, ENC_FENCE, ENC_CONTINUOUS, ENC_ENT_QUALITY];
+    let mut encodings = vec![ENC_TIGHT, ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_OPUS, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES, ENC_ENT_LAYOUT, ENC_ENT_SCALE, ENC_FENCE, ENC_CONTINUOUS, ENC_ENT_QUALITY];
     encodings.push(ENC_QUALITY_0 + PICTURE_LEVEL.load(std::sync::atomic::Ordering::Relaxed));
     // Moving pictures as H.264, if this computer decodes it.
     if crate::h264::decoder().is_some() {
@@ -425,6 +457,16 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, dec: &mut Decode
                         if let Some(px) = dec.h264.decode((x, y, w, h), flags, data)? {
                             fb.lock().unwrap().put(x, y, w, h, &px)?;
                         }
+                    }
+                    ENC_TIGHT => {
+                        let control = read_u8(r)?;
+                        if control >> 4 != 9 {
+                            bail!("the server sent a Tight rectangle other than JPEG");
+                        }
+                        let len = read_compact_len(r)?;
+                        let data = read_vec(r, len)?;
+                        let px = decode_jpeg(&data, w, h)?;
+                        fb.lock().unwrap().put(x, y, w, h, &px)?;
                     }
                     ENC_DESKTOP_SIZE => {
                         *fb.lock().unwrap() = Framebuffer::new(w, h);
@@ -710,6 +752,23 @@ impl ZrleDecoder {
 mod tests {
     use super::*;
     use flate2::{Compress, Compression, FlushCompress};
+
+    #[test]
+    fn tight_jpeg() {
+        // Compact lengths.
+        let len = |b: &[u8]| read_compact_len(&mut &b[..]).unwrap();
+        assert_eq!(len(&[5]), 5);
+        assert_eq!(len(&[0x90, 0x4e]), 10000);
+        assert_eq!(len(&[0x80, 0x80, 1]), 0x4000);
+        // A grey 16 × 8 picture, B, G, R, A.
+        let mut jpeg = Vec::new();
+        let enc = jpeg_encoder::Encoder::new(&mut jpeg, 90);
+        enc.encode(&[128u8; 16 * 8 * 3], 16, 8, jpeg_encoder::ColorType::Rgb).unwrap();
+        let px = decode_jpeg(&jpeg, 16, 8).unwrap();
+        assert_eq!(px.len(), 16 * 8 * 4);
+        assert!(px.chunks(4).all(|p| p[0].abs_diff(128) < 3 && p[1].abs_diff(128) < 3 && p[3] == 255));
+        assert!(decode_jpeg(&jpeg, 16, 9).is_err());
+    }
 
     fn zlib(z: &mut Compress, data: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(data.len() + 1024);

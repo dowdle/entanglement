@@ -26,6 +26,7 @@ p.add_argument("--h264", default="yes")
 p.add_argument("--workload", default="idle")
 p.add_argument("--seconds", type=int, default=60)
 p.add_argument("--level", type=int, help="picture quality level 0-9 (9 best, 6 balanced, 2 less data)")
+p.add_argument("--tight", default="no", help="take Tight JPEG for movement without H.264 (stage 10.4)")
 p.add_argument("--continuous", default="yes", help="turn on continuous updates when offered (stage 10.4)")
 p.add_argument("--quality", default="yes", help="answer fences and take the quality message (stage 10.3)")
 a = p.parse_args()
@@ -99,7 +100,10 @@ read(u32())
 encodings = ([50] if a.h264 == "yes" else []) + [16, -223, -308, -314] + ([-312, -0x456e7406] if a.quality == "yes" else [])
 if a.continuous == "yes":
     encodings.append(-313)
+if a.tight == "yes":
+    encodings.append(7)
 cu = [False]
+jpeg = [0]
 if a.level is not None:
     encodings.append(-32 + a.level)
 quality = {"fences": 0, "last": None}
@@ -124,6 +128,20 @@ def reader():
                         read(u32())
                     elif e == 50:
                         n = u32(); read(4); read(n); h264 = True
+                    elif e == 7:
+                        c = u8() >> 4
+                        if c == 9:
+                            n = 0
+                            for i in range(3):
+                                b = u8(); n |= (b & 0x7f) << (7 * i)
+                                if not b & 0x80 or i == 2:
+                                    if i == 2: n |= (b & 0x80) << 14
+                                    break
+                            read(n); jpeg[0] += 1
+                        elif c == 8:
+                            read(3)
+                        else:
+                            raise ValueError(f"Tight compression {c}")
                     elif e == 0:
                         read(w * h * 4)
                     elif e == -223:
@@ -245,7 +263,7 @@ print(json.dumps({
     "peak_kbit": round(max(bins, default=0) * 8 / 1000),
     "fps": round(len(ups) / max(1, end - start), 1),
     "h264_share": round(sum(1 for _, h in ups if h) / max(1, len(ups)), 2),
-    "continuous": cu[0],
+    "continuous": cu[0], "jpeg_rects": jpeg[0],
     **({"fences": quality["fences"], "quality": quality["last"]} if a.quality == "yes" else {}),
 }))
 sys.stdout.flush()

@@ -71,7 +71,7 @@ pub fn client_value(fields: &[(&str, &str)]) -> String {
 
 /// What the agent counted for a connection (stage 10): numbers, kept in
 /// the records under these names.
-pub const TRAFFIC_NUMBERS: [&str; 18] = [
+pub const TRAFFIC_NUMBERS: [&str; 19] = [
     "out_picture",
     "out_sound",
     "out_clipboard",
@@ -84,6 +84,7 @@ pub const TRAFFIC_NUMBERS: [&str; 18] = [
     "in_other",
     "updates",
     "h264_updates",
+    "jpeg_updates",
     "peak_out",
     "peak_in",
     "peak10_out",

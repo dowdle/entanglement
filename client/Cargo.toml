@@ -15,6 +15,7 @@ anyhow = "1"
 async-channel = "2"
 entanglement-server = { path = "../server" }
 flate2 = "1"
+zune-jpeg = "0.4"
 libc = "0.2"
 opus = "0.3"
 gstreamer = "0.23"
@@ -22,3 +23,6 @@ gstreamer-app = "0.23"
 gstreamer-video = "0.23"
 gtk = { package = "gtk4", version = "0.9", features = ["v4_16"] }
 adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
+
+[dev-dependencies]
+jpeg-encoder = "0.7"

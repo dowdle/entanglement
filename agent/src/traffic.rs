@@ -56,6 +56,7 @@ struct State {
     inp: [u64; 5],
     updates: u64,
     h264_updates: u64,
+    jpeg_updates: u64,
     /// The second (since the start) being counted, and its bytes.
     second: u64,
     second_out: u64,
@@ -147,10 +148,11 @@ impl Traffic {
 
     /// A picture update was sent, of a `width`×`height` screen at `scale`
     /// percent (None: never set).
-    pub fn update(&self, h264: bool, width: usize, height: usize, scale: Option<u16>) {
+    pub fn update(&self, h264: bool, jpeg: bool, width: usize, height: usize, scale: Option<u16>) {
         self.with(|s| {
             s.updates += 1;
             s.h264_updates += h264 as u64;
+            s.jpeg_updates += jpeg as u64;
             let size = format!("{width}x{height}@{}", scale.unwrap_or(100));
             if s.sizes.last() != Some(&size) && s.sizes.len() < MAX_SIZES && !s.sizes.contains(&size) {
                 s.sizes.push(size);
@@ -175,7 +177,7 @@ impl Traffic {
             }
             // The second under way counts too.
             let (po, pi) = (s.peak_out.max(s.second_out), s.peak_in.max(s.second_in));
-            t += &format!("updates = {}\nh264_updates = {}\npeak_out = {po}\npeak_in = {pi}\npeak10_out = {}\n", s.updates, s.h264_updates, s.peak10());
+            t += &format!("updates = {}\nh264_updates = {}\njpeg_updates = {}\npeak_out = {po}\npeak_in = {pi}\npeak10_out = {}\n", s.updates, s.h264_updates, s.jpeg_updates, s.peak10());
             t += &format!("seconds = {}\nsizes = {}\n", self.start.elapsed().as_secs(), s.sizes.join(" "));
             t += &quality;
             if last {
@@ -229,12 +231,12 @@ mod tests {
         t.sent(Out::Picture, 1000);
         t.sent(Out::Sound, 200);
         t.received(In::Input, 30);
-        t.update(true, 1280, 800, None);
-        t.update(false, 1280, 800, None);
-        t.update(false, 1920, 1080, Some(150));
-        t.update(false, 1280, 800, None);
+        t.update(true, false, 1280, 800, None);
+        t.update(false, false, 1280, 800, None);
+        t.update(false, true, 1920, 1080, Some(150));
+        t.update(false, false, 1280, 800, None);
         let text = t.text(true);
-        for line in ["out_picture = 1000", "out_sound = 200", "in_input = 30", "updates = 4", "h264_updates = 1", "peak_out = 1200", "peak_in = 30", "sizes = 1280x800@100 1920x1080@150", "final = yes"] {
+        for line in ["out_picture = 1000", "out_sound = 200", "in_input = 30", "updates = 4", "h264_updates = 1", "jpeg_updates = 1", "peak_out = 1200", "peak_in = 30", "sizes = 1280x800@100 1920x1080@150", "final = yes"] {
             assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
         }
     }
