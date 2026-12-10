@@ -736,6 +736,8 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
     *ready = true;
     let _ = tx.send_blocking(Event::Ready { name: init.name });
     let mut decoders = Decoders::default();
+    // Continuous updates are on: no request after each update.
+    let mut continuous = false;
     // The session's sound as Opus (made when it first comes).
     let mut opus_dec: Option<opus::Decoder> = None;
     let mut opus_pcm = vec![0i16; 5760 * 2];
@@ -766,8 +768,11 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
                     (f.width, f.height)
                 };
                 // Ask for the next change straight away: the server sends
-                // it when there is one.
-                let _ = out.send(rfb::update_request(!resized, w, h));
+                // it when there is one. With continuous updates it sends
+                // them anyway (a new size is asked for whole, still).
+                if !continuous || resized {
+                    let _ = out.send(rfb::update_request(!resized, w, h));
+                }
                 if !pending.swap(true, Ordering::AcqRel) {
                     let _ = tx.send_blocking(Event::Update);
                 }
@@ -856,6 +861,26 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
                         files.serving.lock().unwrap().take();
                     }
                     let _ = tx.send_blocking(Event::Folder(if mounted { Ok(text) } else { Err(text) }));
+                }
+            }
+            ServerMessage::EndOfContinuous => {
+                // Offered: turned on (pictures without waiting a round
+                // trip for each). After that, the server stopped them:
+                // back to asking.
+                if !continuous {
+                    let (w, h) = {
+                        let f = fb.lock().unwrap();
+                        (f.width, f.height)
+                    };
+                    let _ = out.send(rfb::continuous_updates(true, w, h));
+                    continuous = true;
+                } else {
+                    continuous = false;
+                    let (w, h) = {
+                        let f = fb.lock().unwrap();
+                        (f.width, f.height)
+                    };
+                    let _ = out.send(rfb::update_request(true, w, h));
                 }
             }
             ServerMessage::Fence { flags, payload } => {

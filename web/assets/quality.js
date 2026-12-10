@@ -19,6 +19,11 @@ export function parse(text) {
         const n = Number(v);
         if (['rtt', 'rtt_low', 'throughput', 'sending'].includes(k) && Number.isFinite(n) && n >= 0) q[k] = n;
         if (k === 'throughput_more') q.more = v === 'yes';
+        if (k === 'picture') {
+            const auto = v.startsWith('auto-');
+            const name = { best: 'Best', balanced: 'Balanced', less: 'Less data' }[auto ? v.slice(5) : v];
+            if (name) q.picture = auto ? `${name} (chosen automatically)` : name;
+        }
     }
     return q;
 }
@@ -53,6 +58,7 @@ export function describe(q) {
     const lines = [`Round trip: ${rtt}`];
     if (q.throughput !== undefined) lines.push(`Throughput: ${q.more ? 'more than' : 'about'} ${rate(q.throughput)}`);
     if (q.sending !== undefined) lines.push(`Sending now: ${rate(q.sending)}`);
+    if (q.picture) lines.push(`Picture quality: ${q.picture}`);
     return { word, meaning, lines };
 }
 

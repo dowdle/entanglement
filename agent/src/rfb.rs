@@ -113,6 +113,15 @@ const ENT_SCALE: u8 = 6;
 const ENC_ENT_QUALITY: i32 = -0x456e_7406;
 const ENT_QUALITY: u8 = 9;
 const QUALITY_EVERY: Duration = Duration::from_secs(2);
+/// Continuous updates (stage 10.4): a viewer that lists the
+/// pseudo-encoding (and fences) is told the server has them with an
+/// EndOfContinuousUpdates message; once it turns them on
+/// (EnableContinuousUpdates, the same message type), pictures go as the
+/// screen changes, without waiting to be asked, as fast as the connection
+/// takes them (`Quality::may_send`). Without them a viewer gets at most
+/// one picture a round trip.
+const ENC_CONTINUOUS: i32 = -313;
+const MSG_CONTINUOUS: u8 = 150;
 /// The scales taken (1 to 4).
 const SCALE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=4.0;
 /// Opus: 20 ms packets.
@@ -120,12 +129,15 @@ const OPUS_FRAMES: usize = 960;
 
 /// The picture quality a viewer asks for, with the standard "quality
 /// level" pseudo-encodings (Tight's, -32 for 0 to -23 for 9), which noVNC
-/// and TigerVNC send too: 8–9 best, 4–7 balanced (noVNC's default is 6;
-/// none at all is balanced too), 0–3 less data, for slow connections.
+/// and TigerVNC send too: 8–9 best, 4, 5 and 7 balanced, 0–3 less data
+/// (for slow connections), and 6 (noVNC's default) or none at all
+/// automatic: balanced, or less data while the connection is slow
+/// (`Quality::auto_less`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Level {
-    Best,
     #[default]
+    Auto,
+    Best,
     Balanced,
     LessData,
 }
@@ -136,18 +148,40 @@ impl Level {
     fn of(encodings: &[i32]) -> Level {
         let level = encodings.iter().filter(|e| (ENC_QUALITY_0..=ENC_QUALITY_0 + 9).contains(*e)).map(|e| e - ENC_QUALITY_0).max();
         match level {
+            None | Some(6) => Level::Auto,
             Some(8..) => Level::Best,
             Some(..=3) => Level::LessData,
             _ => Level::Balanced,
         }
     }
 
+    /// What it means now: automatic is balanced or less data.
+    fn resolve(self, q: &crate::quality::Quality, sending: f64) -> Level {
+        match self {
+            Level::Auto if q.auto_less(sending) => Level::LessData,
+            Level::Auto => Level::Balanced,
+            l => l,
+        }
+    }
+
+    /// For the viewer: the level in effect, and whether chosen
+    /// automatically.
+    fn viewer_name(self, q: &crate::quality::Quality, sending: f64) -> String {
+        let r = self.resolve(q, sending);
+        let name = match r {
+            Level::Best => "best",
+            Level::LessData => "less",
+            _ => "balanced",
+        };
+        if self == Level::Auto { format!("auto-{name}") } else { name.to_string() }
+    }
+
     /// H.264's bit rate, as a share of the usual.
     fn h264_share(self) -> f64 {
         match self {
             Level::Best => 2.0,
-            Level::Balanced => 1.0,
             Level::LessData => 0.35,
+            _ => 1.0,
         }
     }
 
@@ -167,12 +201,13 @@ impl Level {
             // for steady moving pictures.
             Level::Best => (12, 4.0),
             Level::LessData => (3, 0.25),
-            Level::Balanced => (VIDEO_UPDATES, VIDEO_AREA),
+            _ => (VIDEO_UPDATES, VIDEO_AREA),
         }
     }
 
     fn name(self) -> &'static str {
         match self {
+            Level::Auto => "automatic",
             Level::Best => "best",
             Level::Balanced => "balanced",
             Level::LessData => "less data",
@@ -455,6 +490,9 @@ struct Shared {
     encodings_known: bool,
     /// The viewer's Extended Clipboard capabilities (0: none yet).
     clip_caps: u32,
+    /// Continuous updates: offered, and turned on by the viewer.
+    continuous_offered: bool,
+    continuous: bool,
 }
 
 impl Shared {
@@ -510,6 +548,8 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame, traffic: &Arc<
         mic_offered: false,
         encodings_known: false,
         clip_caps: 0,
+        continuous_offered: false,
+        continuous: false,
     }));
     static VIEWER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let viewer = VIEWER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -670,7 +710,7 @@ fn read_messages(conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, 
                 s.encodings = e.as_chunks::<4>().0.iter().map(|c| i32::from_be_bytes(*c)).collect();
                 s.encodings_known = true;
                 let level = Level::of(&s.encodings);
-                if before.is_some_and(|b| b != level) || (before.is_none() && level != Level::Balanced) {
+                if before.is_some_and(|b| b != level) || (before.is_none() && level != Level::Auto) {
                     eprintln!("viewer asks for picture quality: {}", level.name());
                 }
             }
@@ -794,6 +834,28 @@ fn read_messages(conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, 
                     op => bail!("unknown Entanglement message {op} from the viewer"),
                 }
             }
+            MSG_CONTINUOUS => {
+                // EnableContinuousUpdates: on or off (the area is ignored:
+                // the whole screen is always considered). Off is answered
+                // with EndOfContinuousUpdates.
+                let mut b = [0u8; 9];
+                conn.read_exact(&mut b)?;
+                let on = b[0] != 0;
+                let mut s = shared.lock().unwrap();
+                if !s.continuous_offered {
+                    bail!("the viewer turned on continuous updates without being offered them");
+                }
+                if s.continuous != on {
+                    eprintln!("continuous updates {}", if on { "on" } else { "off" });
+                }
+                s.continuous = on;
+                drop(s);
+                if !on {
+                    ctx.traffic.sent(Out::Other, 1);
+                    ctx.writer.lock().unwrap().write_all(&[MSG_CONTINUOUS])?;
+                }
+                frames.nudge();
+            }
             MSG_FENCE => {
                 // A fence: the answer to the agent's (round trips), or the
                 // viewer's own, answered at once (messages are taken in
@@ -813,6 +875,8 @@ fn read_messages(conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, 
                     ctx.writer.lock().unwrap().write_all(&m)?;
                 } else {
                     ctx.traffic.quality.answered(&payload);
+                    // More may go now (continuous updates).
+                    frames.nudge();
                 }
             }
             251 => {
@@ -937,9 +1001,16 @@ fn send_extras(
         if fences && let Some(f) = traffic.quality.plain_fence() {
             msg.extend_from_slice(&f);
         }
+        if fences {
+            let mut s = shared.lock().unwrap();
+            if !s.continuous_offered && s.encodings.contains(&ENC_CONTINUOUS) {
+                s.continuous_offered = true;
+                msg.push(MSG_CONTINUOUS);
+            }
+        }
         if show_quality && quality_sent.is_none_or(|t| t.elapsed() >= QUALITY_EVERY) {
             quality_sent = Some(Instant::now());
-            let text = crate::quality::viewer_text(&traffic.quality.summary(), traffic.sending_kbit());
+            let text = crate::quality::viewer_text(&traffic.quality.summary(), traffic.sending_kbit(), &level.viewer_name(&traffic.quality, traffic.sending_kbit()));
             msg.extend_from_slice(&[MSG_ENT, ENT_QUALITY, 0, 0]);
             msg.extend_from_slice(&(text.len() as u32).to_be_bytes());
             msg.extend_from_slice(text.as_bytes());
@@ -1013,10 +1084,10 @@ fn send_extras(
                 }
                 if opus {
                     if opus_out.is_none() {
-                        opus_out = Some(OpusOut::new(level.opus_bitrate())?);
+                        opus_out = Some(OpusOut::new(level.resolve(&traffic.quality, traffic.sending_kbit()).opus_bitrate())?);
                     }
                     let o = opus_out.as_mut().unwrap();
-                    o.set_bitrate(level.opus_bitrate())?;
+                    o.set_bitrate(level.resolve(&traffic.quality, traffic.sending_kbit()).opus_bitrate())?;
                     o.push(&data, &mut msg)?;
                 } else {
                     msg.extend_from_slice(&[255, 1, 0, 2]);
@@ -1052,8 +1123,10 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
     let (mut sent_pointer, mut sent_shape) = (0, 0);
     let mut out = Vec::new();
     let mut last_update = Instant::now() - Duration::from_secs(1);
+    // What automatic picture quality last meant (Auto: not yet).
+    let mut auto_level = Level::Auto;
     loop {
-        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked, offer_sound, offer_mic, h264, fences, level) = {
+        let (request, format, encoding, cursor_enc, desktop_size, ext, announce, refused, asked, offer_sound, offer_mic, h264, fences, level, continuous) = {
             let mut s = shared.lock().unwrap();
             if s.gone {
                 return Ok(());
@@ -1074,7 +1147,29 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
                 s.encodings.contains(&ENC_OPEN_H264),
                 s.encodings.contains(&ENC_FENCE),
                 Level::of(&s.encodings),
+                s.continuous,
             )
+        };
+        // Automatic: balanced, or less data while the connection is slow.
+        let asked_level = level;
+        let level = level.resolve(&traffic.quality, traffic.sending_kbit());
+        if asked_level == Level::Auto && level != auto_level {
+            if auto_level != Level::Auto || level != Level::Balanced {
+                eprintln!("picture quality (automatic): {} ({})", level.name(), traffic.quality.auto_why());
+            }
+            auto_level = level;
+        }
+        // Continuous updates: as if asked (for a change), while the
+        // connection takes more.
+        let request = match request {
+            None if continuous => {
+                if !traffic.quality.may_send() {
+                    server.frames.wait(u64::MAX, Duration::from_millis(3));
+                    continue;
+                }
+                Some(Request { incremental: true })
+            }
+            r => r,
         };
         // A refused size request is answered straight away, with the
         // screen as it is.
@@ -1265,7 +1360,8 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
         traffic.update(h264_rect.is_some(), frame.width, frame.height, server.viewers.scale());
         // A large update: a fence straight behind it tells how long it
         // took to get through (the throughput).
-        let fence = if fences { traffic.quality.train_fence(out.len()) } else { None };
+        traffic.quality.sent_update(out.len());
+        let fence = if fences { traffic.quality.update_fence(continuous) } else { None };
         if let Some(f) = &fence {
             traffic.sent(Out::Other, f.len());
             out.extend_from_slice(f);
@@ -1354,13 +1450,18 @@ mod tests {
 
     #[test]
     fn picture_quality_levels() {
-        assert_eq!(Level::of(&[ENC_ZRLE]), Level::Balanced);
+        assert_eq!(Level::of(&[ENC_ZRLE]), Level::Auto);
         // noVNC's default, 6.
-        assert_eq!(Level::of(&[ENC_ZRLE, -26, -250]), Level::Balanced);
+        assert_eq!(Level::of(&[ENC_ZRLE, -26, -250]), Level::Auto);
+        assert_eq!(Level::of(&[-25]), Level::Balanced);
         assert_eq!(Level::of(&[-23]), Level::Best);
         assert_eq!(Level::of(&[-30]), Level::LessData);
         // Not quality levels: compression levels (-256..), others.
-        assert_eq!(Level::of(&[-256, -33, -22]), Level::Balanced);
+        assert_eq!(Level::of(&[-256, -33, -22]), Level::Auto);
+        let q = crate::quality::Quality::default();
+        assert_eq!(Level::Auto.resolve(&q, 1000.0), Level::Balanced);
+        assert_eq!(Level::Auto.viewer_name(&q, 1000.0), "auto-balanced");
+        assert_eq!(Level::LessData.viewer_name(&q, 1000.0), "less");
     }
 
     #[test]

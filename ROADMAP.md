@@ -811,8 +811,8 @@ connections feel quicker. In four parts:
   way, 10 Mbit/s): round trip 51–53 ms, throughput 9.7–9.9 Mbit/s; ZRLE
   video over it pushes the round trip to 0.3–0.8 s (queued pictures).
 - **Picture quality chosen by hand** (asked for 2026-12-09): Best,
-  Balanced (the default) or Less Data in the client's menu and the web
-  page's, remembered. Sent as the standard quality-level pseudo-encoding
+  Balanced or Less Data (Automatic, the default, came in 10.4) in the
+  client's menu and the web page's, remembered. Sent as the standard quality-level pseudo-encoding
   (-32..-23; noVNC's `qualityLevel`, TigerVNC's quality), so other
   viewers' settings work too: 8–9 best, 4–7 balanced, 0–3 less data.
   Best: H.264 only for steady motion (12 updates and 4 screens' worth a
@@ -826,10 +826,36 @@ connections feel quicker. In four parts:
   socket; sshd and entanglement-web hold the TCP ones), and WebSocket
   ping/pong (the fences already measure the whole way).
 
-### 10.4 Slow connections — not started
-- Find out what helps interactivity most and let it adjust by itself as
-  the measured quality changes (an "Automatic" picture quality beside the
-  manual ones from 10.3): a lower H.264 bit rate or frame rate, a lossy encoding
+### 10.4 Slow connections — in progress
+- **Continuous updates — done 2026-12-09:** pseudo-encoding -313 with
+  fences; the agent offers them (EndOfContinuousUpdates) to viewers with
+  fences, sends pictures as the screen changes once turned on, with a
+  fence behind each; `Quality::may_send` holds the next while 4 updates or
+  more than max(48 KiB, throughput × twice the round trip) are on their
+  way (a viewer silent 5 s is not waited for). The client turns them on;
+  noVNC and TigerVNC do by themselves. 50 ms / 10 Mbit/s (netem): H.264
+  video 14.6 → 57.6 pictures a second at the same round trip (51–54 ms);
+  ZRLE unchanged (the link is full either way).
+- **Automatic picture quality — done 2026-12-09** (the default): quality
+  level 6 (noVNC's default) or none; 7 is now fixed Balanced. Less data
+  once the connection has been full for 5 s (sending ≥ 80 % of the
+  throughput, or the round trip 100 ms over its lowest and twice it);
+  back after 10 s with room for 1.5× what was sent at the switch. The
+  throughput is the median of the last 5 measurements, however old.
+  Logged with the figures ("picture quality (automatic): less data
+  (sending 7341 kbit/s, throughput 9955 kbit/s, round trip 254 ms (lowest
+  51 ms))"); the viewer's quality message says `picture=auto-less`.
+  Measured: H.264 video stays balanced on 3 and 1 Mbit/s links (continuous
+  updates keep the queue short); a ZRLE flood on 10 Mbit/s switches.
+- Throughput fences without continuous updates count only the last
+  update (the viewer asked for it once the one before had arrived).
+- **Still to do:** a lossy encoding for viewers without H.264 (ZRLE
+  video on 10 Mbit/s stays at 1.6 pictures a second and a 0.25 s round
+  trip, Less Data or not): Tight with JPEG, which noVNC and TigerVNC
+  take, and the client would decode.
+- (Planned:) find out what helps interactivity most and let it adjust by
+  itself as the measured quality changes: a lower H.264 bit rate or frame
+  rate, a lossy encoding
   instead of ZRLE where H.264 is missing (EL10 without RPM Fusion), fewer frames while the
   network is backed up instead of queuing them, a lower Opus bit rate for
   sound.
@@ -843,6 +869,7 @@ connections feel quicker. In four parts:
   pictures a second instead of 60). ContinuousUpdates (pseudo-encoding
   -313; noVNC and TigerVNC take it) or asking ahead in the client would
   lift that, with the fences (10.3) to keep from flooding a slow link.
+  (Done: continuous updates, above.)
 - x264 (Enterprise Linux, from RPM Fusion) sends 3–4 times what
   OpenH264 does while typing (EL10: about 0.7 Mbit/s at 1920×1080 against
   0.18 on Fedora); constant quality instead of a constant bit rate did not

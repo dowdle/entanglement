@@ -29,7 +29,7 @@ pub struct Settings {
     pub h264: String,
     /// The session's scale: "auto" (this computer's) or a percentage.
     pub scale: String,
-    /// The picture quality: "best", "balanced" or "less".
+    /// The picture quality: "auto", "best", "balanced" or "less".
     pub picture: String,
 }
 
@@ -49,7 +49,7 @@ impl Default for Settings {
             clipboard: true,
             h264: "auto".into(),
             scale: "auto".into(),
-            picture: "balanced".into(),
+            picture: "auto".into(),
         }
     }
 }

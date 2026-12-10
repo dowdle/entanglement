@@ -906,7 +906,7 @@ impl Ui {
         let group = adw::PreferencesGroup::builder()
             .description("Measured by the server every second: the round trip is how long it takes for what you do to reach the session and its answer to come back.")
             .build();
-        let rows: Vec<adw::ActionRow> = (0..4).map(|_| adw::ActionRow::builder().subtitle_lines(0).build()).collect();
+        let rows: Vec<adw::ActionRow> = (0..5).map(|_| adw::ActionRow::builder().subtitle_lines(0).build()).collect();
         rows[1..].iter().for_each(|r| r.add_css_class("property"));
         rows.iter().for_each(|r| group.add(r));
         let page = adw::PreferencesPage::new();

@@ -32,8 +32,9 @@ installQuality(RFB, (text) => {
     $('quality-figures').textContent = q.lines.join('\n');
 });
 // The picture quality: noVNC sends it as the standard quality level
-// (9 best, 6 balanced, 2 less data); the server follows it at once.
-let pictureLevel = ['9', '6', '2'].includes(localStorage.getItem('entanglement.picture')) ? localStorage.getItem('entanglement.picture') : '6';
+// (6 automatic, 9 best, 7 balanced, 2 less data); the server follows it
+// at once.
+let pictureLevel = ['6', '9', '7', '2'].includes(localStorage.getItem('entanglement.picture')) ? localStorage.getItem('entanglement.picture') : '6';
 $('picture').value = pictureLevel;
 $('picture').addEventListener('change', () => {
     pictureLevel = $('picture').value;

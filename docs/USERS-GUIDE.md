@@ -470,7 +470,7 @@ the title bar:
 | **Play Sound** | plays the session's sound on this computer (on by default) |
 | **Use Microphone** | lets applications in the session use this computer's microphone (off by default) |
 | **Share Clipboard** | copy and paste between this computer and the session (on by default) |
-| **Picture Quality** | Best, Balanced or Less Data: what to favour, a sharp picture or less data (6.12) |
+| **Picture Quality** | Automatic, Best, Balanced or Less Data: what to favour, a sharp picture or less data (6.12) |
 | **Connection Quality** | shows how good the connection to the server is (6.11) |
 | **Send F8** | sends the menu key itself to the session |
 | **Share a Folder…** | shares a folder of this computer with the session |
@@ -601,18 +601,27 @@ effect at once and is remembered for the next connection:
 
 | Choice | What it does | Use it for |
 |---|---|---|
+| **Automatic** | Balanced, switching to Less Data by itself while the connection is full (the server sends nearly all it can carry, or pictures queue up), and back once it has room again (the default) | almost always |
 | **Best** | keeps the picture sharp (lossless) while scrolling and dragging windows; video gets twice the usual bit rate | a fast local network |
-| **Balanced** | the usual: sharp still pictures, compressed video for anything that moves a lot (the default) | most connections |
+| **Balanced** | sharp still pictures, compressed video for anything that moves a lot | when Automatic switches back and forth more than you like |
 | **Less Data (Slow Connections)** | at most 15 pictures a second, compressed video sooner and at a third of the bit rate, lighter sound | Wi-Fi, mobile or home connections, or when Connection Quality says Slow |
 
 Less Data sends roughly half as much while reading web pages or watching
 a video, and a third as much for video where H.264 is not available.
+**Connection Quality** (6.11) shows which one is in effect, and whether
+Automatic chose it.
+
+Pictures are sent as the screen changes, without the client asking for
+each one, as fast as the connection takes them: video stays smooth even
+when the round trip is long (on a 50 ms connection, 58 pictures a second
+instead of 15).
 Still pictures stay sharp with every choice: once the screen stops
 changing, it is sent again without loss.
 
 In the web page, the menu's **Picture quality** does the same. Other VNC
 viewers' quality settings (TigerVNC's, for example) are followed too:
-their quality levels 8–9 are Best, 4–7 Balanced and 0–3 Less Data.
+their quality levels 8–9 are Best, 6 (or none) Automatic, 4, 5 and 7
+Balanced, and 0–3 Less Data.
 
 ## 7. Using Entanglement in a web browser
 
@@ -656,7 +665,7 @@ The small tab at the **top center** of the page opens the menu:
 | **Use Microphone** | lets applications in the session use the browser's microphone. The browser asks your permission first; 🎙 on the menu tab shows when it is in use. |
 | **Send Ctrl+Alt+Del** | sends that key combination, which the browser or your computer would otherwise catch |
 | **Clipboard** | a box showing text copied in the session; text typed or pasted here goes to the session with **Send to the Session's Clipboard** |
-| **Picture quality** | Best, Balanced or Less data (slow connections): see 6.12 |
+| **Picture quality** | Automatic, Best, Balanced or Less data (slow connections): see 6.12 |
 | **Connection** | how good the connection to the server is: the round trip, the throughput and what is being sent now (see 6.11) |
 | **Disconnect** | closes the connection; your session keeps running |
 | **Log Out of the Session…** | ends the session (unsaved work is lost) |
@@ -1077,6 +1086,12 @@ Entanglement is made of a few small programs, written in Rust:
   a large picture comes back later by the time the picture took to get
   through, which gives the throughput. The client and the web page show
   the results; the connection records keep them.
+- **Pacing:** viewers that can (the client, noVNC, TigerVNC) take
+  *continuous updates*: the agent sends pictures as the screen changes
+  instead of waiting to be asked for each, with a fence behind each one;
+  while too much is still on its way, it waits, so a slow connection is
+  not flooded with pictures that would arrive late. Automatic picture
+  quality uses the same measurements.
 - **Extras in the same stream:** sound (Opus-compressed, both ways),
   clipboard text, the keyboard layout and shared folders travel as
   extension messages inside the same VNC connection, so they need no

@@ -26,6 +26,7 @@ p.add_argument("--h264", default="yes")
 p.add_argument("--workload", default="idle")
 p.add_argument("--seconds", type=int, default=60)
 p.add_argument("--level", type=int, help="picture quality level 0-9 (9 best, 6 balanced, 2 less data)")
+p.add_argument("--continuous", default="yes", help="turn on continuous updates when offered (stage 10.4)")
 p.add_argument("--quality", default="yes", help="answer fences and take the quality message (stage 10.3)")
 a = p.parse_args()
 W, H = map(int, a.size.split("x"))
@@ -96,6 +97,9 @@ read(16)
 read(u32())
 
 encodings = ([50] if a.h264 == "yes" else []) + [16, -223, -308, -314] + ([-312, -0x456e7406] if a.quality == "yes" else [])
+if a.continuous == "yes":
+    encodings.append(-313)
+cu = [False]
 if a.level is not None:
     encodings.append(-32 + a.level)
 quality = {"fences": 0, "last": None}
@@ -134,11 +138,16 @@ def reader():
                         raise ValueError(f"encoding {e}")
                 with count.lock:
                     count.updates.append((time.monotonic(), h264))
-                send(struct.pack(">BBHHHH", 3, 1, 0, 0, size[0], size[1]))
+                if not cu[0]:
+                    send(struct.pack(">BBHHHH", 3, 1, 0, 0, size[0], size[1]))
             elif t == 2:
                 pass
             elif t == 3:
                 read(3); read(abs(s32()))
+            elif t == 150:
+                if not cu[0]:
+                    send(struct.pack(">BBHHHH", 150, 1, 0, 0, size[0], size[1]))
+                    cu[0] = True
             elif t == 248:
                 read(3); flags = u32(); payload = read(u8())
                 if flags & (1 << 31):
@@ -236,6 +245,7 @@ print(json.dumps({
     "peak_kbit": round(max(bins, default=0) * 8 / 1000),
     "fps": round(len(ups) / max(1, end - start), 1),
     "h264_share": round(sum(1 for _, h in ups if h) / max(1, len(ups)), 2),
+    "continuous": cu[0],
     **({"fences": quality["fences"], "quality": quality["last"]} if a.quality == "yes" else {}),
 }))
 sys.stdout.flush()

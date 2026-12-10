@@ -13,6 +13,8 @@ pub struct Quality {
     pub throughput: Option<(f64, bool)>,
     /// What the server sent lately (kbit/s).
     pub sending: Option<f64>,
+    /// The picture quality in effect, and whether chosen automatically.
+    pub picture: Option<(&'static str, bool)>,
 }
 
 impl Quality {
@@ -29,6 +31,15 @@ impl Quality {
                 "throughput" => throughput = n,
                 "throughput_more" => more = v == "yes",
                 "sending" => q.sending = n,
+                "picture" => {
+                    let (name, auto) = v.strip_prefix("auto-").map_or((v, false), |n| (n, true));
+                    q.picture = match name {
+                        "best" => Some(("Best", auto)),
+                        "balanced" => Some(("Balanced", auto)),
+                        "less" => Some(("Less Data", auto)),
+                        _ => None,
+                    };
+                }
                 _ => {}
             }
         }
@@ -60,7 +71,12 @@ impl Quality {
             Some((t, false)) => format!("about {}", rate(t)),
             None => "not measured yet (it is measured when the screen changes a lot)".into(),
         };
-        vec![("Round trip", rtt), ("Throughput", throughput), ("Sending now", self.sending.map_or("—".into(), rate))]
+        let picture = match self.picture {
+            Some((name, true)) => format!("{name} (chosen automatically)"),
+            Some((name, false)) => name.to_string(),
+            None => "—".into(),
+        };
+        vec![("Round trip", rtt), ("Throughput", throughput), ("Sending now", self.sending.map_or("—".into(), rate)), ("Picture quality", picture)]
     }
 }
 
@@ -84,7 +100,9 @@ mod tests {
     #[test]
     fn parses() {
         let q = Quality::parse("rtt=12.4;rtt_low=9.0;throughput=400000;throughput_more=yes;sending=1234;new=1;bad");
-        assert_eq!(q, Quality { rtt: Some(12.4), rtt_low: Some(9.0), throughput: Some((400_000.0, true)), sending: Some(1234.0) });
+        assert_eq!(q, Quality { rtt: Some(12.4), rtt_low: Some(9.0), throughput: Some((400_000.0, true)), sending: Some(1234.0), picture: None });
+        assert_eq!(Quality::parse("picture=auto-less").rows()[3].1, "Less Data (chosen automatically)");
+        assert_eq!(Quality::parse("picture=best").rows()[3].1, "Best");
         assert_eq!(q.verdict().0, "Good");
         let rows = q.rows();
         assert_eq!(rows[0].1, "12 ms");

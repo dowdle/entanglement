@@ -30,16 +30,18 @@ const ENC_ENT_SCALE: i32 = -0x456e_7405;
 const ENC_ENT_FILES: i32 = -0x456e_7402;
 const ENC_EXT_CLIPBOARD: i32 = 0xc0a1_e5ce_u32 as i32;
 /// The picture quality asked for: the standard "quality level"
-/// pseudo-encoding (-32 for 0 to -23 for 9). The server reads 8–9 as best,
-/// 4–7 as balanced, 0–3 as less data (for slow connections).
+/// pseudo-encoding (-32 for 0 to -23 for 9). The server reads 6 as
+/// automatic, 8–9 as best, 4, 5 and 7 as balanced, 0–3 as less data (for
+/// slow connections).
 const ENC_QUALITY_0: i32 = -32;
 static PICTURE_LEVEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(6);
 
 /// The picture qualities offered: setting name, label, quality level.
-pub const PICTURE: [(&str, &str, i32); 3] = [("best", "Best", 9), ("balanced", "Balanced", 6), ("less", "Less Data (Slow Connections)", 2)];
+pub const PICTURE: [(&str, &str, i32); 4] =
+    [("auto", "Automatic", 6), ("best", "Best", 9), ("balanced", "Balanced", 7), ("less", "Less Data (Slow Connections)", 2)];
 
-/// The picture quality for this and later connections ("best",
-/// "balanced", "less"; anything else is balanced).
+/// The picture quality for this and later connections ("auto", "best",
+/// "balanced", "less"; anything else is automatic).
 pub fn set_picture(name: &str) {
     let level = PICTURE.iter().find(|p| p.0 == name).map_or(6, |p| p.2);
     PICTURE_LEVEL.store(level, std::sync::atomic::Ordering::Relaxed);
@@ -50,6 +52,12 @@ const ENC_ENT_QUALITY: i32 = -0x456e_7406;
 /// Fences: the server measures round trips with them; the client answers.
 const ENC_FENCE: i32 = -312;
 const MSG_FENCE: u8 = 248;
+/// Continuous updates: the server sends pictures as the screen changes,
+/// without being asked each time (it offers them with
+/// EndOfContinuousUpdates; the client turns them on with
+/// EnableContinuousUpdates, the same message type).
+const ENC_CONTINUOUS: i32 = -313;
+const MSG_CONTINUOUS: u8 = 150;
 pub const FENCE_REQUEST: u32 = 1 << 31;
 pub const FENCE_BLOCKS: u32 = 0b11;
 const TILE: usize = 64;
@@ -189,7 +197,7 @@ pub fn setup(width: usize, height: usize) -> Vec<u8> {
 /// SetEncodings: what the client takes, and the picture quality (sent
 /// again when that changes).
 pub fn set_encodings() -> Vec<u8> {
-    let mut encodings = vec![ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_OPUS, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES, ENC_ENT_LAYOUT, ENC_ENT_SCALE, ENC_FENCE, ENC_ENT_QUALITY];
+    let mut encodings = vec![ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_OPUS, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES, ENC_ENT_LAYOUT, ENC_ENT_SCALE, ENC_FENCE, ENC_CONTINUOUS, ENC_ENT_QUALITY];
     encodings.push(ENC_QUALITY_0 + PICTURE_LEVEL.load(std::sync::atomic::Ordering::Relaxed));
     // Moving pictures as H.264, if this computer decodes it.
     if crate::h264::decoder().is_some() {
@@ -312,6 +320,14 @@ pub fn scale(percent: u16) -> Vec<u8> {
 }
 
 /// QEMU audio: turns the sound on or off.
+/// EnableContinuousUpdates for the whole screen.
+pub fn continuous_updates(on: bool, width: usize, height: usize) -> Vec<u8> {
+    let mut m = vec![MSG_CONTINUOUS, on as u8, 0, 0, 0, 0];
+    m.extend_from_slice(&(width as u16).to_be_bytes());
+    m.extend_from_slice(&(height as u16).to_be_bytes());
+    m
+}
+
 /// A fence message (the answer to the server's: its flags without
 /// Request, the same payload).
 pub fn fence(flags: u32, payload: &[u8]) -> Vec<u8> {
@@ -358,6 +374,8 @@ pub enum ServerMessage {
     Clipboard { flags: u32, payload: Vec<u8> },
     /// A fence: flags and payload.
     Fence { flags: u32, payload: Vec<u8> },
+    /// EndOfContinuousUpdates: the server offers them (or has stopped).
+    EndOfContinuous,
     /// The connection's quality, as the server measures it.
     Quality(String),
     Other,
@@ -509,6 +527,7 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, dec: &mut Decode
                 op => bail!("the server sent an unknown Entanglement message ({op})"),
             }
         }
+        MSG_CONTINUOUS => Ok(ServerMessage::EndOfContinuous),
         MSG_FENCE => {
             read_vec(r, 3)?;
             let flags = read_u32(r)?;
