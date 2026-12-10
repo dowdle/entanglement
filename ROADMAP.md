@@ -878,10 +878,24 @@ connections feel quicker. In four parts:
   -313; noVNC and TigerVNC take it) or asking ahead in the client would
   lift that, with the fences (10.3) to keep from flooding a slow link.
   (Done: continuous updates, above.)
-- x264 (Enterprise Linux, from RPM Fusion) sends 3–4 times what
-  OpenH264 does while typing (EL10: about 0.7 Mbit/s at 1920×1080 against
-  0.18 on Fedora); constant quality instead of a constant bit rate did not
-  change it. Find out why (OpenH264's screen-content mode? GNOME 49?).
+- **x264 while typing — done 2026-12-10:** x264 (Enterprise Linux, from
+  RPM Fusion) sent 3–4 times what OpenH264 does while typing. Three
+  causes, found with a typing simulation through the agent's pipeline on
+  the host (both encoders there) and traces on EL10:
+  - With the whole bit rate free, x264 coded keystrokes near lossless
+    (its lowest quantizer is 10): now `qp-min` 18 / 20 / 26 for Best /
+    Balanced / Less Data. Video at these bit rates stays above it.
+  - `tune=zerolatency` cuts every picture into a slice per processor
+    (16 on the host): now `threads=4`, which encodes 1080p as fast.
+  - With a variable frame rate (`framerate=0/1`) GStreamer's x264enc held
+    each picture back until the next came, so the agent nudged it with a
+    copy: two pictures per keystroke. A nominal 60/1 lets it out at once.
+  A keystroke at 1920×1080 now costs a median 414 bytes (OpenH264: 340;
+  before: 658 in the simulation). EL10, packaged 0.1.10 against now:
+  typing 732–825 → 392–522 kbit/s, web pages 3.65 → 2.90 Mbit/s, video
+  6.06 → 2.98 Mbit/s. What is left while typing is content: GNOME on EL10
+  draws the document scrolling as about 40 pictures over 3 seconds where
+  Fedora's came as a few.
 
 ### 10.5 Royalty-free video: VP9, later AV1 — not started
 - VP9 as an Entanglement picture encoding (an extension, like sound):

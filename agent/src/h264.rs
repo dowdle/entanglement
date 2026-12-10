@@ -58,6 +58,18 @@ pub fn encoder() -> Option<(&'static str, &'static str, bool)> {
 
 /// Bits per second for a screen of this size: about 3 bits a pixel each
 /// second (6 Mbit/s for 1920×1080), within 2–20 Mbit/s.
+/// x264's lowest quantizer for a share of the bit rate: Best, Balanced,
+/// Less Data.
+fn x264_qp_min(share: f64) -> u32 {
+    if share >= 2.0 {
+        18
+    } else if share >= 1.0 {
+        20
+    } else {
+        26
+    }
+}
+
 fn bitrate(width: usize, height: usize) -> u64 {
     ((width * height * 3) as u64).clamp(2_000_000, 20_000_000)
 }
@@ -101,8 +113,12 @@ impl Encoder {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) || width == 0 || height == 0 {
             bail!("H.264 needs an even size, not {width}×{height}");
         }
+        // x264enc holds each picture back until the next one comes when the
+        // frame rate is variable (0/1): a nominal one lets it out at once
+        // (and saves the nudge's extra picture: stage 10.4).
+        let rate = if name == "x264enc" { "60/1" } else { "0/1" };
         let desc = format!(
-            "appsrc name=src is-live=true format=time caps=video/x-raw,format=BGRx,width={width},height={height},framerate=0/1 \
+            "appsrc name=src is-live=true format=time caps=video/x-raw,format=BGRx,width={width},height={height},framerate={rate} \
              ! videoconvert name=conv ! video/x-raw,format={format} ! {name} name=enc \
              ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au \
              ! appsink name=sink sync=false"
@@ -120,6 +136,15 @@ impl Encoder {
                 set(&enc, "speed-preset", "veryfast");
                 set(&enc, "bitrate", &kbit);
                 set(&enc, "key-int-max", "600");
+                // Typing (stage 10.4): with the whole bit rate to spend on
+                // a keystroke, x264 goes near lossless (its floor is
+                // quantizer 10), and zerolatency cuts each picture into a
+                // slice per processor. Both cost: 658 bytes a keystroke at
+                // 1920×1080 on 16 processors against OpenH264's 157; with
+                // these, 270. Video at this bit rate stays above the floor,
+                // and 4 threads encode 1080p as fast as 16.
+                set(&enc, "threads", "4");
+                set(&enc, "qp-min", &x264_qp_min(share).to_string());
             }
             "openh264enc" => {
                 set(&enc, "usage-type", "screen");
@@ -219,6 +244,11 @@ impl Drop for Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x264_floors() {
+        assert_eq!([2.0, 1.0, 0.35].map(x264_qp_min), [18, 20, 26]);
+    }
 
     #[test]
     fn bitrates() {
