@@ -2,7 +2,7 @@
 
 # Entanglement User's Guide
 
-Version 0.1.11 · December 2026
+Version 0.2.0 · December 2026
 
 Entanglement is free software, licensed under the GNU General Public
 License, version 3 or later. Source code and packages:
@@ -140,26 +140,26 @@ There are three packages:
 **On Fedora:**
 
 ```
-sudo dnf install ./entanglement-server-0.1.11-1.fc45.x86_64.rpm
+sudo dnf install ./entanglement-server-0.2.0-1.fc45.x86_64.rpm
 ```
 
 **On Enterprise Linux 10** (RHEL 10, AlmaLinux, Rocky Linux):
 
 ```
-sudo dnf install ./entanglement-server-0.1.11-1.el10.x86_64.rpm
+sudo dnf install ./entanglement-server-0.2.0-1.el10.x86_64.rpm
 ```
 
 **On Enterprise Linux 9** (GNOME only: its KDE Plasma 5 cannot be
 shared):
 
 ```
-sudo dnf install ./entanglement-server-0.1.11-1.el9.x86_64.rpm
+sudo dnf install ./entanglement-server-0.2.0-1.el9.x86_64.rpm
 ```
 
 **On Debian:**
 
 ```
-sudo apt install ./entanglement-server_0.1.11-1_amd64.deb
+sudo apt install ./entanglement-server_0.2.0-1_amd64.deb
 ```
 
 On Enterprise Linux, **web access** (noVNC) and **KDE Plasma** come from
@@ -213,10 +213,10 @@ starting screen size, the session limit, and more. See
 On the server, after the server package:
 
 ```
-sudo dnf install ./entanglement-web-0.1.11-1.fc45.x86_64.rpm     # Fedora
-sudo dnf install ./entanglement-web-0.1.11-1.el10.x86_64.rpm     # EL 10
-sudo dnf install ./entanglement-web-0.1.11-1.el9.x86_64.rpm      # EL 9
-sudo apt install ./entanglement-web_0.1.11-1_amd64.deb           # Debian
+sudo dnf install ./entanglement-web-0.2.0-1.fc45.x86_64.rpm     # Fedora
+sudo dnf install ./entanglement-web-0.2.0-1.el10.x86_64.rpm     # EL 10
+sudo dnf install ./entanglement-web-0.2.0-1.el9.x86_64.rpm      # EL 9
+sudo apt install ./entanglement-web_0.2.0-1_amd64.deb           # Debian
 ```
 
 (On Enterprise Linux, with EPEL on: section 4.1.)
@@ -263,9 +263,9 @@ within 15 minutes, logins from that address are refused for a while.
 On each person's computer:
 
 ```
-sudo dnf install ./entanglement-client-0.1.11-1.fc45.x86_64.rpm   # Fedora
-sudo dnf install ./entanglement-client-0.1.11-1.el10.x86_64.rpm   # EL 10
-sudo apt install ./entanglement-client_0.1.11-1_amd64.deb         # Debian
+sudo dnf install ./entanglement-client-0.2.0-1.fc45.x86_64.rpm   # Fedora
+sudo dnf install ./entanglement-client-0.2.0-1.el10.x86_64.rpm   # EL 10
+sudo apt install ./entanglement-client_0.2.0-1_amd64.deb         # Debian
 ```
 
 There is no client for Enterprise Linux 9 (its GTK and libadwaita are
@@ -865,7 +865,7 @@ bob    12           9 h 05 min   45 min      2026-12-07 16:02
 
 `--by desktop` or `--by viewer` groups them differently.
 `history --sessions` also shows each session's CPU and memory (servers
-from 0.1.12 on).
+from 0.2.0 on).
 
 **Bandwidth** shows the network the connections used, to plan a
 server's network:
@@ -931,7 +931,7 @@ connections' whole time, so the average is low when they were mostly
 idle. **CPU per picture** is the better guide: H.264 is counted only for
 the pictures sent as H.264, ZRLE for the rest.
 
-Servers record these from 0.1.12 on.
+Servers record these from 0.2.0 on.
 
 All four take the same options: `--since` and
 `--until` take a day (`2026-11-01`) or a number of days ago (`7d`; `0d`

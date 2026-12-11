@@ -49,7 +49,7 @@ Usage: entanglement-admin [list]
                CPU is in processors: 1.0 is one processor busy all the
                time. --by encoding: the CPU the agent took to encode the
                pictures (H.264, JPEG, ZRLE, raw) and sound (Opus) of
-               connections. Recorded by servers from 0.1.12 on.
+               connections. Recorded by servers from 0.2.0 on.
 
 Options of history, usage, bandwidth and resources:
   --since DAY      from this day: YYYY-MM-DD, or this many days ago (30d;
@@ -470,7 +470,7 @@ fn records_report(cmd: &str, args: &[String]) -> Result<()> {
         "resources" => {
             let t = if q.by == "encoding" { encoding_rows(&rows) } else { resource_rows(&rows, &q.by) };
             if t.len() == 1 && q.format == "text" {
-                println!("None of these {} has CPU figures: they are recorded by servers from 0.1.12 on.", if q.by == "encoding" { "connections" } else { "sessions" });
+                println!("None of these {} has CPU figures: they are recorded by servers from 0.2.0 on.", if q.by == "encoding" { "connections" } else { "sessions" });
                 return Ok(());
             }
             t
@@ -826,7 +826,7 @@ mod tests {
             sess("alice", "gnome", 3600, 0.2, 1.5, 800_000_000, 1_200_000_000),
             sess("bob", "gnome", 1200, 0.6, 2.5, 1_000_000_000, 1_500_000_000),
             sess("carol", "plasma", 600, 0.1, 0.8, 600_000_000, 700_000_000),
-            // From before 0.1.12: left out.
+            // From before 0.2.0: left out.
             json!({"type": "session", "user": "dave", "desktop": "gnome", "started": 1000, "ended": 2000, "seconds": 1000}),
         ];
         let sel: Vec<&Value> = all.iter().collect();

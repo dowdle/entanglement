@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.1.11
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -211,6 +211,14 @@ fi
 %endif
 
 %changelog
+* Thu Dec 10 2026 Entanglement developers - 0.2.0-1
+- CPU and memory of each session (entanglement-admin list, session
+  records, entanglement-admin resources).
+- The CPU time spent encoding each kind of picture and the sound, per
+  connection (entanglement-admin resources --by encoding).
+- Sound follows Picture Quality: 128, 96 or 32 kbit/s.
+- Bash completion for entanglement-admin.
+
 * Thu Dec 10 2026 Entanglement developers - 0.1.11-1
 - Connection quality: the round trip and throughput, measured with fences,
   shown in the client and the web page and kept in the records
