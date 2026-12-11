@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 pub mod records;
+pub mod resources;
 pub mod systems;
 
 pub const CONFIG_FILE: &str = "/etc/entanglement/entanglement.conf";
@@ -255,6 +256,9 @@ pub struct Record {
     /// The logind session id.
     pub session: String,
     pub started: u64,
+    /// The user's CPU (processors busy) and memory (bytes) lately, while
+    /// running (see `resources`); None before the first readings.
+    pub usage: Option<(f64, u64)>,
 }
 
 impl Record {
@@ -263,8 +267,9 @@ impl Record {
     }
 
     pub fn to_text(&self) -> String {
+        let usage = self.usage.map_or(String::new(), |(c, m)| format!("cpu = {c:.3}\nmemory = {m}\n"));
         format!(
-            "user = {}\npid = {}\nstate = {}\nmessage = {}\ndesktop = {}\nsize = {}\nsession = {}\nstarted = {}\n",
+            "user = {}\npid = {}\nstate = {}\nmessage = {}\ndesktop = {}\nsize = {}\nsession = {}\nstarted = {}\n{usage}",
             self.user,
             self.pid,
             self.state,
@@ -288,6 +293,7 @@ impl Record {
             size: get("size"),
             session: get("session"),
             started: get("started").parse().unwrap_or(0),
+            usage: get("cpu").parse().ok().zip(get("memory").parse().ok()),
         }
     }
 
@@ -474,9 +480,12 @@ mod tests {
             size: "1280x800".into(),
             session: "7".into(),
             started: 1_700_000_000,
+            usage: Some((0.25, 123_456)),
         };
         let back = Record::parse(&rec.to_text());
         assert_eq!(back.message, "too many sessions");
+        assert_eq!(back.usage, Some((0.25, 123_456)));
+        assert_eq!(Record::parse("user = bob\n").usage, None);
         assert_eq!(back.pid, 42);
         assert_eq!(back.session, "7");
         assert!(!back.alive());

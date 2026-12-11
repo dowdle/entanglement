@@ -6,6 +6,7 @@
 mod audio;
 mod capture;
 mod clipboard;
+mod cpu;
 mod files;
 mod frame;
 mod gnome;

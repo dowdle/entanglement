@@ -7,8 +7,10 @@
 //!
 //! SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use gstreamer as gst;
@@ -16,6 +18,7 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 
 use crate::frame::Frame;
+use crate::traffic::{Codec, Traffic};
 
 /// Encoders, best first, and the raw format each takes.
 const ENCODERS: [(&str, &str); 6] = [
@@ -92,6 +95,13 @@ pub struct Encoder {
     nudge: bool,
     /// A copy was pushed whose output has not been taken yet.
     copy_pending: bool,
+    /// Where its CPU time goes (the connection's numbers), from its
+    /// threads (named after `threads`), counted each second and at the end.
+    traffic: Option<Arc<Traffic>>,
+    threads: String,
+    seen: HashMap<u32, u64>,
+    counted: u64,
+    counted_at: Instant,
 }
 
 /// Sets a property if the encoder has it (they differ between versions).
@@ -104,12 +114,18 @@ fn set(e: &gst::Element, name: &str, value: &str) {
 impl Encoder {
     /// An encoder for pictures of `width`×`height` (both even).
     /// `share`: the bit rate as a share of the usual.
-    pub fn new(width: usize, height: usize, share: f64) -> Result<Encoder> {
+    /// Its CPU time is added to `traffic`'s.
+    pub fn new(width: usize, height: usize, share: f64, traffic: Option<Arc<Traffic>>) -> Result<Encoder> {
         let (name, format, nudge) = encoder().context("no H.264 encoder")?;
-        Encoder::start(name, format, width, height, nudge, share)
+        let mut e = Encoder::start(name, format, width, height, nudge, share)?;
+        e.traffic = traffic;
+        Ok(e)
     }
 
     fn start(name: &str, format: &str, width: usize, height: usize, nudge: bool, share: f64) -> Result<Encoder> {
+        // Each pipeline's source has its own name: its threads take it.
+        static N: AtomicU64 = AtomicU64::new(1);
+        let src_name = format!("h264e{}", N.fetch_add(1, Ordering::Relaxed));
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) || width == 0 || height == 0 {
             bail!("H.264 needs an even size, not {width}×{height}");
         }
@@ -118,7 +134,7 @@ impl Encoder {
         // (and saves the nudge's extra picture: stage 10.4).
         let rate = if name == "x264enc" { "60/1" } else { "0/1" };
         let desc = format!(
-            "appsrc name=src is-live=true format=time caps=video/x-raw,format=BGRx,width={width},height={height},framerate={rate} \
+            "appsrc name={src_name} is-live=true format=time caps=video/x-raw,format=BGRx,width={width},height={height},framerate={rate} \
              ! videoconvert name=conv ! video/x-raw,format={format} ! {name} name=enc \
              ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au \
              ! appsink name=sink sync=false"
@@ -171,10 +187,36 @@ impl Encoder {
                 set(&enc, "target-usage", "7");
             }
         }
-        let src = get("src")?.downcast::<gst_app::AppSrc>().map_err(|_| anyhow::anyhow!("not an appsrc"))?;
+        let src = get(&src_name)?.downcast::<gst_app::AppSrc>().map_err(|_| anyhow::anyhow!("not an appsrc"))?;
         let sink = get("sink")?.downcast::<gst_app::AppSink>().map_err(|_| anyhow::anyhow!("not an appsink"))?;
         pipeline.set_state(gst::State::Playing).context("the encoder does not start")?;
-        Ok(Encoder { pipeline, src, sink, width, height, share, start: Instant::now(), fresh: true, nudge, copy_pending: false })
+        Ok(Encoder {
+            pipeline,
+            src,
+            sink,
+            width,
+            height,
+            share,
+            start: Instant::now(),
+            fresh: true,
+            nudge,
+            copy_pending: false,
+            traffic: None,
+            threads: format!("{src_name}:"),
+            seen: HashMap::new(),
+            counted: 0,
+            counted_at: Instant::now(),
+        })
+    }
+
+    /// Adds the CPU time its threads took since the last time to the
+    /// connection's.
+    fn count_cpu(&mut self) {
+        let Some(t) = &self.traffic else { return };
+        let total = crate::cpu::threads_named(&self.threads, &mut self.seen);
+        t.cpu(Codec::H264, Duration::from_nanos(total.saturating_sub(self.counted)));
+        self.counted = total;
+        self.counted_at = Instant::now();
     }
 
     /// Whether this encoder works, and whether it needs nudging: a
@@ -231,12 +273,16 @@ impl Encoder {
             self.copy_pending = true;
         }
         aus.push(self.pull(WAIT).context("the encoder gave nothing")?);
+        if self.counted_at.elapsed() >= Duration::from_secs(1) {
+            self.count_cpu();
+        }
         Ok(aus)
     }
 }
 
 impl Drop for Encoder {
     fn drop(&mut self) {
+        self.count_cpu();
         let _ = self.pipeline.set_state(gst::State::Null);
     }
 }
@@ -262,7 +308,8 @@ mod tests {
         if encoder().is_none() {
             return;
         }
-        let mut e = Encoder::new(128, 96, 1.0).unwrap();
+        let traffic = Arc::new(Traffic::new(std::path::Path::new("/nonexistent"), None));
+        let mut e = Encoder::new(128, 96, 1.0, Some(traffic.clone())).unwrap();
         let aus = e.encode(&Frame::blank(130, 97), 128, 96).unwrap();
         assert_eq!(aus.len(), 1);
         let au = &aus[0];
@@ -275,5 +322,10 @@ mod tests {
         // Later pictures: one, or with nudging the last one's copy too.
         let aus = e.encode(&Frame::blank(130, 97), 128, 96).unwrap();
         assert_eq!(aus.len(), if e.nudge { 2 } else { 1 });
+        // Its threads are found by their name, for the CPU time.
+        e.count_cpu();
+        assert!(!e.seen.is_empty());
+        drop(e);
+        assert!(traffic.text(false).lines().any(|l| l.starts_with("cpu_h264_ms = ")));
     }
 }

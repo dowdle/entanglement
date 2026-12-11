@@ -41,7 +41,7 @@
 //! when asked; the viewer does the same), the old cut text otherwise.
 
 use crate::quality::{ENC_FENCE, FENCE_BLOCKS, FENCE_REQUEST, MSG_FENCE, fence_message};
-use crate::traffic::{Counted, In, Out, Traffic, peer_pid};
+use crate::traffic::{Codec, Counted, In, Out, Traffic, peer_pid};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
@@ -223,10 +223,12 @@ impl Level {
         }
     }
 
+    /// The sound's bit rate (stereo Opus).
     fn opus_bitrate(self) -> i32 {
         match self {
-            Level::LessData => 48_000,
-            _ => 128_000,
+            Level::LessData => 32_000,
+            Level::Best => 128_000,
+            _ => 96_000,
         }
     }
 }
@@ -1100,7 +1102,9 @@ fn send_extras(
                     }
                     let o = opus_out.as_mut().unwrap();
                     o.set_bitrate(level.resolve(&traffic.quality, traffic.sending_kbit()).opus_bitrate())?;
+                    let t0 = crate::cpu::thread();
                     o.push(&data, &mut msg)?;
+                    traffic.cpu(Codec::Opus, crate::cpu::thread().saturating_sub(t0));
                 } else {
                     msg.extend_from_slice(&[255, 1, 0, 2]);
                     msg.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -1126,7 +1130,7 @@ fn send_extras(
     }
 }
 
-fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Server, mut width: usize, mut height: usize, traffic: &Traffic) -> Result<()> {
+fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Server, mut width: usize, mut height: usize, traffic: &Arc<Traffic>) -> Result<()> {
     let mut zrle = zrle::Encoder::new();
     let mut video = Video::default();
     let mut sent: Option<Arc<Frame>> = None;
@@ -1273,7 +1277,7 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
             let (w, h) = (frame.width & !1, frame.height & !1);
             if video.encoder.as_ref().is_none_or(|e| (e.width, e.height) != (w, h) || e.share != level.h264_share()) {
                 video.encoder = None;
-                match crate::h264::Encoder::new(w, h, level.h264_share()) {
+                match crate::h264::Encoder::new(w, h, level.h264_share(), Some(traffic.clone())) {
                     Ok(e) => video.encoder = Some(e),
                     Err(e) => {
                         eprintln!("H.264: {e:#}");
@@ -1314,7 +1318,10 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
             let x1 = rects.iter().map(|r| r.0 + r.2).max().unwrap();
             let y1 = rects.iter().map(|r| r.1 + r.3).max().unwrap();
             let mut data = Vec::new();
-            match crate::jpeg::encode(&frame, (x0, y0, x1 - x0, y1 - y0), level.jpeg_quality(), &mut data) {
+            let t0 = crate::cpu::thread();
+            let r = crate::jpeg::encode(&frame, (x0, y0, x1 - x0, y1 - y0), level.jpeg_quality(), &mut data);
+            traffic.cpu(Codec::Jpeg, crate::cpu::thread().saturating_sub(t0));
+            match r {
                 Ok(()) => {
                     jpeg = Some((data, crate::jpeg::strips(x1 - x0)));
                     rects.clear();
@@ -1376,6 +1383,7 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
                 out.extend_from_slice(au);
             }
         }
+        let t0 = crate::cpu::thread();
         for &(x, y, w, h) in &rects {
             rect_header(&mut out, x, y, w, h, encoding);
             if encoding == ENC_ZRLE {
@@ -1387,6 +1395,9 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
                     }
                 }
             }
+        }
+        if !rects.is_empty() {
+            traffic.cpu(if encoding == ENC_ZRLE { Codec::Zrle } else { Codec::Raw }, crate::cpu::thread().saturating_sub(t0));
         }
         // The request is answered; the viewer sends the next one when
         // it has drawn this update.

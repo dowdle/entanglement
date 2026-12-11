@@ -41,6 +41,18 @@ pub enum In {
 
 const OUT_NAMES: [&str; 5] = ["out_picture", "out_sound", "out_clipboard", "out_files", "out_other"];
 const IN_NAMES: [&str; 5] = ["in_input", "in_microphone", "in_clipboard", "in_files", "in_other"];
+/// The CPU time each encoding took, in ms (see `cpu`).
+const CPU_NAMES: [&str; 5] = ["cpu_h264_ms", "cpu_jpeg_ms", "cpu_zrle_ms", "cpu_raw_ms", "cpu_opus_ms"];
+
+/// What took the CPU time: the picture encodings and the sound's.
+#[derive(Clone, Copy)]
+pub enum Codec {
+    H264,
+    Jpeg,
+    Zrle,
+    Raw,
+    Opus,
+}
 
 pub struct Traffic {
     file: Option<PathBuf>,
@@ -57,6 +69,8 @@ struct State {
     updates: u64,
     h264_updates: u64,
     jpeg_updates: u64,
+    /// CPU time (ns) by `Codec`.
+    cpu: [u64; 5],
     /// The second (since the start) being counted, and its bytes.
     second: u64,
     second_out: u64,
@@ -148,6 +162,11 @@ impl Traffic {
 
     /// A picture update was sent, of a `width`×`height` screen at `scale`
     /// percent (None: never set).
+    /// Encoding took `t` of CPU.
+    pub fn cpu(&self, codec: Codec, t: std::time::Duration) {
+        self.with(|s| s.cpu[codec as usize] += t.as_nanos() as u64);
+    }
+
     pub fn update(&self, h264: bool, jpeg: bool, width: usize, height: usize, scale: Option<u16>) {
         self.with(|s| {
             s.updates += 1;
@@ -179,6 +198,9 @@ impl Traffic {
             let (po, pi) = (s.peak_out.max(s.second_out), s.peak_in.max(s.second_in));
             t += &format!("updates = {}\nh264_updates = {}\njpeg_updates = {}\npeak_out = {po}\npeak_in = {pi}\npeak10_out = {}\n", s.updates, s.h264_updates, s.jpeg_updates, s.peak10());
             t += &format!("seconds = {}\nsizes = {}\n", self.start.elapsed().as_secs(), s.sizes.join(" "));
+            for (name, ns) in CPU_NAMES.iter().zip(s.cpu) {
+                t += &format!("{name} = {}\n", ns / 1_000_000);
+            }
             t += &quality;
             if last {
                 t += "final = yes\n";
@@ -235,8 +257,11 @@ mod tests {
         t.update(false, false, 1280, 800, None);
         t.update(false, true, 1920, 1080, Some(150));
         t.update(false, false, 1280, 800, None);
+        t.cpu(Codec::Zrle, std::time::Duration::from_millis(1500));
+        t.cpu(Codec::Zrle, std::time::Duration::from_micros(700));
+        t.cpu(Codec::Opus, std::time::Duration::from_millis(20));
         let text = t.text(true);
-        for line in ["out_picture = 1000", "out_sound = 200", "in_input = 30", "updates = 4", "h264_updates = 1", "jpeg_updates = 1", "peak_out = 1200", "peak_in = 30", "sizes = 1280x800@100 1920x1080@150", "final = yes"] {
+        for line in ["out_picture = 1000", "out_sound = 200", "in_input = 30", "updates = 4", "h264_updates = 1", "jpeg_updates = 1", "peak_out = 1200", "peak_in = 30", "sizes = 1280x800@100 1920x1080@150", "cpu_zrle_ms = 1500", "cpu_opus_ms = 20", "cpu_h264_ms = 0", "final = yes"] {
             assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
         }
     }

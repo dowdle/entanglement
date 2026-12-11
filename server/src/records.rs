@@ -71,7 +71,7 @@ pub fn client_value(fields: &[(&str, &str)]) -> String {
 
 /// What the agent counted for a connection (stage 10): numbers, kept in
 /// the records under these names.
-pub const TRAFFIC_NUMBERS: [&str; 19] = [
+pub const TRAFFIC_NUMBERS: [&str; 24] = [
     "out_picture",
     "out_sound",
     "out_clipboard",
@@ -85,6 +85,11 @@ pub const TRAFFIC_NUMBERS: [&str; 19] = [
     "updates",
     "h264_updates",
     "jpeg_updates",
+    "cpu_h264_ms",
+    "cpu_jpeg_ms",
+    "cpu_zrle_ms",
+    "cpu_raw_ms",
+    "cpu_opus_ms",
     "peak_out",
     "peak_in",
     "peak10_out",
@@ -284,11 +289,15 @@ pub fn size_and_scale(user: &User) -> (String, String) {
 // ------------------------------------------------------------ the log
 
 /// A session's record.
-pub fn session_record(user: &str, session: &str, desktop: &str, started: u64, ended: u64, ended_by: &str) -> Value {
-    json!({
+/// A session's record; `usage`: its CPU and memory figures (see
+/// `resources::Meter::figures`).
+pub fn session_record(user: &str, session: &str, desktop: &str, started: u64, ended: u64, ended_by: &str, usage: serde_json::Map<String, Value>) -> Value {
+    let mut r = json!({
         "type": "session", "user": user, "session": session, "desktop": desktop,
         "started": started, "ended": ended, "seconds": ended.saturating_sub(started), "ended_by": ended_by,
-    })
+    });
+    r.as_object_mut().unwrap().extend(usage);
+    r
 }
 
 /// Holds the log's lock (an flock on its own file) while alive.

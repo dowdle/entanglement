@@ -17,9 +17,11 @@ Usage: entanglement-admin [list]
        entanglement-admin history [--sessions] [OPTIONS]
        entanglement-admin usage [--by user|desktop|viewer] [OPTIONS]
        entanglement-admin bandwidth [--by size|viewer|encoding|user] [OPTIONS]
+       entanglement-admin resources [--by desktop|user|encoding] [OPTIONS]
 
   list         the sessions on this server: who, which desktop, since when,
-               and whether anyone is connected (run as root to see that)
+               whether anyone is connected (run as root to see that), and
+               the CPU (processors busy) and memory each user uses now
   end USER     log USER out of their session (applications in it are
                closed; unsaved work is lost)
   end --all    end every session
@@ -41,8 +43,15 @@ Usage: entanglement-admin [list]
                the typical connection, and of the busiest one), the
                busiest second, and the average from the viewer. Recorded
                by servers from 0.1.10 on.
+  resources    the CPU and memory sessions used, per desktop (or user):
+               the average, the busiest ten seconds of CPU and the peak
+               memory (of the typical session, and of the busiest one).
+               CPU is in processors: 1.0 is one processor busy all the
+               time. --by encoding: the CPU the agent took to encode the
+               pictures (H.264, JPEG, ZRLE, raw) and sound (Opus) of
+               connections. Recorded by servers from 0.1.12 on.
 
-Options of history, usage and bandwidth:
+Options of history, usage, bandwidth and resources:
   --since DAY      from this day: YYYY-MM-DD, or this many days ago (30d;
                    0d is today); default: 30d
   --until DAY      up to the end of this day
@@ -93,7 +102,7 @@ fn run() -> Result<()> {
             }
             report(&args[1..])
         }
-        Some(cmd @ ("history" | "usage" | "bandwidth")) => records_report(cmd, &args[1..]),
+        Some(cmd @ ("history" | "usage" | "bandwidth" | "resources")) => records_report(cmd, &args[1..]),
         Some("-h" | "--help") => {
             println!("{USAGE}");
             Ok(())
@@ -116,7 +125,7 @@ fn list() -> Result<()> {
         println!("No sessions (at most {max}).");
         return Ok(());
     }
-    let mut rows = vec![["USER", "DESKTOP", "SIZE", "STATE", "STARTED", "CONNECTED"].map(String::from)];
+    let mut rows = vec![["USER", "DESKTOP", "SIZE", "STATE", "STARTED", "CONNECTED", "CPU", "MEMORY"].map(String::from)];
     for r in &all {
         let user = User::by_name(&r.user).ok();
         let connected = match user.as_ref().and_then(viewers) {
@@ -130,9 +139,10 @@ fn list() -> Result<()> {
         // The size now, if the agent has said (only root can read its
         // note); otherwise the size the session started with.
         let size = user.as_ref().and_then(current_size).unwrap_or_else(|| r.size.clone());
-        rows.push([r.user.clone(), desktop, size, r.state.clone(), local_time(r.started), connected]);
+        let (cpu, memory) = r.usage.map_or((String::new(), String::new()), |(c, m)| (cpu_text(c), bytes_text(m)));
+        rows.push([r.user.clone(), desktop, size, r.state.clone(), local_time(r.started), connected, cpu, memory]);
     }
-    let widths: Vec<usize> = (0..6).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
+    let widths: Vec<usize> = (0..8).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
     for row in rows {
         let line: Vec<String> = row.iter().zip(&widths).map(|(c, w)| format!("{c:<w$}")).collect();
         println!("{}", line.join("  ").trim_end());
@@ -243,7 +253,11 @@ fn parse_when(s: &str, now: u64, end: bool) -> Result<u64> {
 }
 
 fn parse_query(cmd: &str, args: &[String], today_now: u64) -> Result<Query> {
-    let by = if cmd == "bandwidth" { "size" } else { "user" };
+    let by = match cmd {
+        "bandwidth" => "size",
+        "resources" => "desktop",
+        _ => "user",
+    };
     let mut q = Query { since: parse_when("30d", today_now, false)?, until: u64::MAX, user: None, format: "text".into(), sessions: false, by: by.into() };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -265,6 +279,12 @@ fn parse_query(cmd: &str, args: &[String], today_now: u64) -> Result<Query> {
                     bail!("--by is user, desktop or viewer");
                 }
             }
+            "--by" if cmd == "resources" => {
+                q.by = value("--by")?;
+                if !["desktop", "user", "encoding"].contains(&q.by.as_str()) {
+                    bail!("--by is desktop, user or encoding");
+                }
+            }
             "--by" if cmd == "bandwidth" => {
                 q.by = value("--by")?;
                 if !["size", "viewer", "encoding", "user"].contains(&q.by.as_str()) {
@@ -274,6 +294,9 @@ fn parse_query(cmd: &str, args: &[String], today_now: u64) -> Result<Query> {
             _ => bail!("unknown option {a}\n\n{USAGE}"),
         }
     }
+    // Sessions use the CPU and memory, not connections.
+    // (Their encoding: per connection.)
+    q.sessions |= cmd == "resources" && q.by != "encoding";
     Ok(q)
 }
 
@@ -317,13 +340,18 @@ fn history_rows(rows: &[&Value], sessions: bool) -> Vec<Vec<String>> {
     };
     let mut out = Vec::new();
     if sessions {
-        out.push(["started", "duration", "user", "desktop", "ended by"].map(String::from).to_vec());
+        out.push(["started", "duration", "user", "desktop", "CPU (average)", "CPU (busiest)", "memory (average)", "memory (peak)", "ended by"].map(String::from).to_vec());
         for r in rows {
+            let num = |k: &str, f: fn(f64) -> String| r[k].as_f64().map_or(String::new(), f);
             out.push(vec![
                 local_time(r["started"].as_u64().unwrap_or(0)),
                 duration(r["seconds"].as_u64().unwrap_or(0)),
                 s(r, "user"),
                 s(r, "desktop"),
+                num("cpu_average", cpu_text),
+                num("cpu_busy10", cpu_text),
+                num("memory_average", |m| bytes_text(m as u64)),
+                num("memory_peak", |m| bytes_text(m as u64)),
                 s(r, "ended_by"),
             ]);
         }
@@ -410,6 +438,16 @@ fn records_report(cmd: &str, args: &[String]) -> Result<()> {
                 "seconds": g.seconds, "bytes_out": g.bytes_out, "bytes_in": g.bytes_in, "peak_out": g.peak_out, "peak_in": g.peak_in,
                 "typical_busy_out": g.typical_busy_out(), "most_busy_out": g.most_busy_out(),
                 "round_trip_ms": median(&g.rtts), "throughput_kbit": median(&g.throughputs)})).collect::<Vec<_>>())
+        } else if cmd == "resources" && q.by == "encoding" {
+            json!(encoding_groups(&rows).into_iter().map(|g| json!({"encoding": g.name, "connections": g.connections,
+                "seconds": g.seconds, "cpu_seconds": g.cpu_ms as f64 / 1000.0,
+                "cpu_average": (g.seconds > 0).then(|| g.cpu_ms as f64 / 1000.0 / g.seconds as f64),
+                "ms_per_picture": g.per_picture()})).collect::<Vec<_>>())
+        } else if cmd == "resources" {
+            json!(resource_groups(&rows, &q.by).into_iter().map(|(k, g)| json!({q.by.as_str(): k, "sessions": g.sessions,
+                "seconds": g.seconds, "cpu_average": g.cpu_average(), "cpu_busy_typical": median(&g.busy),
+                "cpu_busy_most": g.busy.iter().copied().reduce(f64::max), "memory_average": g.memory_average(),
+                "memory_peak_typical": median(&g.peaks), "memory_peak_most": g.peaks.iter().copied().reduce(f64::max)})).collect::<Vec<_>>())
         } else if cmd == "usage" {
             let table = usage_rows(&rows, &q.by);
             json!(table[1..].iter().map(|r| json!({q.by.as_str(): r[0], "connections": r[1].parse::<u64>().unwrap_or(0),
@@ -429,6 +467,14 @@ fn records_report(cmd: &str, args: &[String]) -> Result<()> {
     }
     let table = match cmd {
         "usage" => usage_rows(&rows, &q.by),
+        "resources" => {
+            let t = if q.by == "encoding" { encoding_rows(&rows) } else { resource_rows(&rows, &q.by) };
+            if t.len() == 1 && q.format == "text" {
+                println!("None of these {} has CPU figures: they are recorded by servers from 0.1.12 on.", if q.by == "encoding" { "connections" } else { "sessions" });
+                return Ok(());
+            }
+            t
+        }
         "bandwidth" => {
             let t = bandwidth_rows(&rows, &q.by);
             if t.len() == 1 && q.format == "text" {
@@ -561,6 +607,146 @@ fn bandwidth_rows(rows: &[&Value], by: &str) -> Vec<Vec<String>> {
     out
 }
 
+/// Processors busy, as shown: "0.42".
+fn cpu_text(c: f64) -> String {
+    if c < 10.0 { format!("{c:.2}") } else { format!("{c:.1}") }
+}
+
+/// Sessions' CPU and memory, for `resources`.
+#[derive(Default)]
+struct ResourceGroup {
+    sessions: u64,
+    seconds: u64,
+    cpu_seconds: f64,
+    /// Measured seconds, and memory × seconds, for the averages.
+    measured: f64,
+    memory_seconds: f64,
+    busy: Vec<f64>,
+    peaks: Vec<f64>,
+}
+
+impl ResourceGroup {
+    /// Processors busy on average, over all the sessions' time.
+    fn cpu_average(&self) -> Option<f64> {
+        (self.measured > 0.0).then(|| self.cpu_seconds / self.measured)
+    }
+
+    fn memory_average(&self) -> Option<f64> {
+        (self.measured > 0.0).then(|| self.memory_seconds / self.measured)
+    }
+}
+
+/// Sessions with CPU and memory figures, grouped.
+fn resource_groups(rows: &[&Value], by: &str) -> std::collections::BTreeMap<String, ResourceGroup> {
+    let mut groups: std::collections::BTreeMap<String, ResourceGroup> = Default::default();
+    for r in rows.iter().filter(|r| r.get("cpu_seconds").is_some()) {
+        let key = match by {
+            "desktop" => {
+                let d = r["desktop"].as_str().unwrap_or("");
+                Desktop::parse(d).map_or(d.to_string(), |d| d.title().to_string())
+            }
+            k => usage_key(r, k),
+        };
+        let g = groups.entry(key).or_default();
+        let f = |k: &str| r[k].as_f64().unwrap_or(0.0);
+        let secs = r["seconds"].as_u64().unwrap_or(0);
+        g.sessions += 1;
+        g.seconds += secs;
+        g.cpu_seconds += f("cpu_seconds");
+        // The CPU time is over the measured time, about the session's.
+        let measured = if f("cpu_average") > 0.0 { f("cpu_seconds") / f("cpu_average") } else { secs as f64 };
+        g.measured += measured;
+        g.memory_seconds += f("memory_average") * measured;
+        g.busy.push(f("cpu_busy10"));
+        g.peaks.push(f("memory_peak"));
+    }
+    groups
+}
+
+fn resource_rows(rows: &[&Value], by: &str) -> Vec<Vec<String>> {
+    let mut out = vec![[by, "sessions", "time", "CPU (average)", "CPU busy (typical)", "CPU busy (most)", "memory (average)", "memory peak (typical)", "memory peak (most)"].map(String::from).to_vec()];
+    let or_dash = |v: Option<f64>, f: fn(f64) -> String| v.map_or("—".into(), f);
+    let mem = |m: f64| bytes_text(m as u64);
+    for (k, g) in resource_groups(rows, by) {
+        out.push(vec![
+            k,
+            g.sessions.to_string(),
+            duration(g.seconds),
+            or_dash(g.cpu_average(), cpu_text),
+            or_dash(median(&g.busy), cpu_text),
+            or_dash(g.busy.iter().copied().reduce(f64::max), cpu_text),
+            or_dash(g.memory_average(), mem),
+            or_dash(median(&g.peaks), mem),
+            or_dash(g.peaks.iter().copied().reduce(f64::max), mem),
+        ]);
+    }
+    out
+}
+
+/// One encoding's CPU over connections, for `resources --by encoding`.
+struct EncodingGroup {
+    name: &'static str,
+    connections: u64,
+    seconds: u64,
+    cpu_ms: u64,
+    /// Pictures sent with it (None: sound).
+    pictures: Option<u64>,
+}
+
+impl EncodingGroup {
+    fn per_picture(&self) -> Option<f64> {
+        self.pictures.filter(|p| *p > 0).map(|p| self.cpu_ms as f64 / p as f64)
+    }
+}
+
+/// The encodings' CPU (those used at all), from connections that recorded it.
+fn encoding_groups(rows: &[&Value]) -> Vec<EncodingGroup> {
+    fn n(r: &Value, k: &str) -> u64 {
+        r[k].as_u64().unwrap_or(0)
+    }
+    // ZRLE and raw pictures: the rest (a viewer takes one or the other).
+    fn lossless(r: &Value) -> u64 {
+        n(r, "updates").saturating_sub(n(r, "h264_updates") + n(r, "jpeg_updates"))
+    }
+    // Name, its CPU's key, and how many pictures (None: sound).
+    type Kind = (&'static str, &'static str, Option<fn(&Value) -> u64>);
+    let kinds: [Kind; 5] = [
+        ("H.264", "cpu_h264_ms", Some(|r| n(r, "h264_updates"))),
+        ("JPEG", "cpu_jpeg_ms", Some(|r| n(r, "jpeg_updates"))),
+        ("ZRLE", "cpu_zrle_ms", Some(lossless)),
+        ("raw", "cpu_raw_ms", Some(lossless)),
+        ("Opus (sound)", "cpu_opus_ms", None),
+    ];
+    kinds
+        .into_iter()
+        .filter_map(|(name, key, pictures)| {
+            let used: Vec<&&Value> = rows.iter().filter(|r| n(r, key) > 0).collect();
+            (!used.is_empty()).then(|| EncodingGroup {
+                name,
+                connections: used.len() as u64,
+                seconds: used.iter().map(|r| n(r, "seconds")).sum(),
+                cpu_ms: used.iter().map(|r| n(r, key)).sum(),
+                pictures: pictures.map(|f| used.iter().map(|r| f(r)).sum()),
+            })
+        })
+        .collect()
+}
+
+fn encoding_rows(rows: &[&Value]) -> Vec<Vec<String>> {
+    let mut out = vec![["encoding", "connections", "time", "CPU time", "CPU (average while connected)", "CPU per picture"].map(String::from).to_vec()];
+    for g in encoding_groups(rows) {
+        out.push(vec![
+            g.name.to_string(),
+            g.connections.to_string(),
+            duration(g.seconds),
+            format!("{:.1} s", g.cpu_ms as f64 / 1000.0),
+            cpu_text(g.cpu_ms as f64 / 1000.0 / g.seconds.max(1) as f64),
+            g.per_picture().map_or("—".into(), |ms| if ms < 10.0 { format!("{ms:.2} ms") } else { format!("{ms:.0} ms") }),
+        ]);
+    }
+    out
+}
+
 fn usage_key(r: &Value, by: &str) -> String {
     match by {
         "viewer" => r["viewer"].as_str().map(|v| if v == "vnc" { "VNC viewer" } else { v }).unwrap_or("").to_string(),
@@ -628,6 +814,48 @@ mod tests {
         // No bandwidth figures yet: blank, and left out of bandwidth.
         assert_eq!(h[1][8], "");
         assert_eq!(bandwidth_rows(&sel, "size").len(), 1);
+    }
+
+    #[test]
+    fn resources() {
+        let sess = |user: &str, desktop: &str, secs: u64, cpu: f64, busy: f64, mem: u64, peak: u64| {
+            json!({"type": "session", "user": user, "desktop": desktop, "started": 1000, "ended": 1000 + secs, "seconds": secs,
+                   "cpu_seconds": cpu * secs as f64, "cpu_average": cpu, "cpu_busy10": busy, "memory_average": mem, "memory_peak": peak})
+        };
+        let all = [
+            sess("alice", "gnome", 3600, 0.2, 1.5, 800_000_000, 1_200_000_000),
+            sess("bob", "gnome", 1200, 0.6, 2.5, 1_000_000_000, 1_500_000_000),
+            sess("carol", "plasma", 600, 0.1, 0.8, 600_000_000, 700_000_000),
+            // From before 0.1.12: left out.
+            json!({"type": "session", "user": "dave", "desktop": "gnome", "started": 1000, "ended": 2000, "seconds": 1000}),
+        ];
+        let sel: Vec<&Value> = all.iter().collect();
+        let t = resource_rows(&sel, "desktop");
+        assert_eq!(t.len(), 3);
+        // GNOME: (720 + 720) CPU seconds over 4800 s; memory weighted by time.
+        assert_eq!(t[1][..], ["GNOME", "2", "1 h 20 min", "0.30", "1.50", "2.50", "850.0 MB", "1.20 GB", "1.50 GB"].map(String::from));
+        assert_eq!(t[2][0], "KDE Plasma");
+        assert_eq!(resource_rows(&sel, "user").len(), 4);
+        let h = history_rows(&sel, true);
+        assert_eq!(h[1][4..8], ["0.20", "1.50", "800.0 MB", "1.20 GB"].map(String::from));
+        assert_eq!(h[4][4], "");
+        let q = parse_query("resources", &["--by".into(), "user".into()], 0).unwrap();
+        assert!(q.sessions && q.by == "user");
+        assert!(!parse_query("resources", &["--by".into(), "encoding".into()], 0).unwrap().sessions);
+        // The encodings' CPU, from connections.
+        let c = |secs: u64, updates: u64, h264: u64, h264_ms: u64, zrle_ms: u64, opus_ms: u64| {
+            json!({"type": "connection", "seconds": secs, "updates": updates, "h264_updates": h264, "jpeg_updates": 0,
+                   "cpu_h264_ms": h264_ms, "cpu_zrle_ms": zrle_ms, "cpu_opus_ms": opus_ms, "cpu_jpeg_ms": 0, "cpu_raw_ms": 0})
+        };
+        let conns = [c(100, 1100, 1000, 30_000, 500, 800), c(300, 200, 0, 0, 1500, 0)];
+        let sel: Vec<&Value> = conns.iter().collect();
+        let e = encoding_rows(&sel);
+        assert_eq!(e[1..].iter().map(|r| r[0].as_str()).collect::<Vec<_>>(), ["H.264", "ZRLE", "Opus (sound)"]);
+        assert_eq!(e[1][3..], ["30.0 s", "0.30", "30 ms"].map(String::from));
+        // ZRLE: 2 s over 400 s, 300 pictures.
+        assert_eq!(e[2][1..], ["2", "6 min", "2.0 s", "0.01", "6.67 ms"].map(String::from));
+        assert_eq!(e[3][5], "—");
+        assert!(parse_query("resources", &["--by".into(), "size".into()], 0).is_err());
     }
 
     #[test]

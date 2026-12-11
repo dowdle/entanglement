@@ -28,13 +28,21 @@ entanglement-admin \- list and end Entanglement desktop sessions, and report on 
 .RB [ \-\-by
 .IR size | viewer | encoding | user ]
 .RI [ OPTIONS ]
+.br
+.B entanglement-admin resources
+.RB [ \-\-by
+.IR desktop | user | encoding ]
+.RI [ OPTIONS ]
 .SH DESCRIPTION
 .TP
 .B list
 The sessions on this server (the default): the user, the desktop, the
 screen size, the state (starting, running, ending), when it started, and
-how many viewers are connected, or since when nobody is. Only root can see
-the viewers.
+how many viewers are connected, or since when nobody is (only root can see
+the viewers); and the CPU and memory the user's processes use now (CPU in
+processors: 1.0 is one processor busy; memory without the file cache that
+the system can drop). These are the user's whole systemd slice, so they
+include the user's other logins, such as SSH.
 .TP
 .BI end " USER..."
 Log the users out of their sessions, as they would themselves. The
@@ -106,12 +114,27 @@ server; and how good the connections were: the typical connection's
 round trip and its throughput (a lower bound on fast networks). Servers
 record these from 0.1.10 on, the round trip and throughput from 0.1.11
 on; older records are left out.
+.TP
+.B resources
+The CPU and memory sessions used, for planning: for each desktop (or
+user, with
+.BR "\-\-by user" ):
+the sessions and their time; the CPU (in processors) on average and in
+the busiest ten seconds of the typical (middle) session and of the
+busiest one; and the memory on average, at the typical session's peak
+and at the highest peak.
+.B \-\-by encoding
+shows instead the CPU the server took to encode the connections'
+pictures (H.264, JPEG, ZRLE, raw) and sound (Opus): the CPU time, its
+average while connected, and the time per picture. Servers record these
+from 0.1.12 on.
 .PP
 Options of
 .BR history ,
-.B usage
+.BR usage ,
+.B bandwidth
 and
-.BR bandwidth :
+.BR resources :
 .TP
 .BI \-\-since " DAY"
 From the start of this day:
@@ -138,6 +161,14 @@ or
 .TP
 .I /var/lib/entanglement/connections.jsonl
 The connection records: one JSON object per line, readable only by root.
+.TP
+.I /usr/share/bash-completion/completions/entanglement-admin
+Tab completion for bash: the commands, their options and values, and for
+.B end
+the users with a session. It needs the
+.B bash-completion
+package, and works in shells started after the server package is
+installed.
 .SH EXIT STATUS
 0 on success, 1 if anything failed.
 .SH SEE ALSO

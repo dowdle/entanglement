@@ -605,7 +605,7 @@ effect at once and is remembered for the next connection:
 | **Automatic** | Balanced, switching to Less Data by itself while the connection is full (the server sends nearly all it can carry, or pictures queue up), and back once it has room again (the default) | almost always |
 | **Best** | keeps the picture sharp (lossless) while scrolling and dragging windows; video gets twice the usual bit rate | a fast local network |
 | **Balanced** | sharp still pictures, compressed video for anything that moves a lot | when Automatic switches back and forth more than you like |
-| **Less Data (Slow Connections)** | at most 15 pictures a second, compressed video sooner and at a third of the bit rate, lighter sound | Wi-Fi, mobile or home connections, or when Connection Quality says Slow |
+| **Less Data (Slow Connections)** | at most 15 pictures a second, compressed video sooner and at a third of the bit rate, lighter sound (32 kbit/s instead of 96, or 128 with Best) | Wi-Fi, mobile or home connections, or when Connection Quality says Slow |
 
 Less Data sends roughly half as much while reading web pages or watching
 a video, and a sixth as much for video where H.264 is not available
@@ -692,16 +692,20 @@ the session; full screen helps with some of them.
 
 `entanglement-admin` lists the sessions, ends them, checks the
 settings, writes troubleshooting reports, and (when connection records
-are on) shows how the server was used (`history`, `usage`: see 8.5). Anyone can list sessions; ending other people's sessions and
+are on) shows how the server was used (`history`, `usage`, `bandwidth`,
+`resources`: see 8.5). In bash, Tab completes its commands, options and
+values, and for `end` the users with a session (with the
+`bash-completion` package; in shells started after installing the
+server). Anyone can list sessions; ending other people's sessions and
 seeing who is connected require root (use `sudo`).
 
 **Listing sessions:**
 
 ```
 $ sudo entanglement-admin
-USER   DESKTOP     SIZE      STATE    STARTED           CONNECTED
-alice  GNOME       1440x848  running  2026-12-06 12:49  2 viewers
-bob    KDE Plasma  1600x900  running  2026-12-06 12:55  no, since 2026-12-06 12:55
+USER   DESKTOP     SIZE      STATE    STARTED           CONNECTED                   CPU   MEMORY
+alice  GNOME       1440x848  running  2026-12-06 12:49  2 viewers                   0.35  1.02 GB
+bob    KDE Plasma  1600x900  running  2026-12-06 12:55  no, since 2026-12-06 12:55  0.00  701.0 MB
 2 of at most 25 sessions.
 ```
 
@@ -713,6 +717,12 @@ bob    KDE Plasma  1600x900  running  2026-12-06 12:55  no, since 2026-12-06 12:
 | **STATE** | `starting`, `running` or `ending` |
 | **STARTED** | when the session began |
 | **CONNECTED** | how many viewers are connected, or since when nobody has been (root only: others see `?`) |
+| **CPU** | the CPU the user's processes use now, in processors: 1.0 is one processor busy all the time (averaged over the last few seconds) |
+| **MEMORY** | the memory they use now, without the file cache the system can drop when it needs the room |
+
+CPU and memory are the user's whole systemd slice (`user-UID.slice`), so
+they include the user's other logins on the server, such as SSH, and
+anything they left running.
 
 A browser with sound on counts as two viewers, because the sound has its
 own connection.
@@ -854,6 +864,8 @@ bob    12           9 h 05 min   45 min      2026-12-07 16:02
 ```
 
 `--by desktop` or `--by viewer` groups them differently.
+`history --sessions` also shows each session's CPU and memory (servers
+from 0.1.12 on).
 
 **Bandwidth** shows the network the connections used, to plan a
 server's network:
@@ -881,7 +893,47 @@ used for moving pictures) or `--by user` groups them
 differently. Servers record these figures from 0.1.10 on, the round trip
 and throughput from 0.1.11 on.
 
-All three take the same options: `--since` and
+**Resources** shows the CPU and memory sessions used, to plan a
+server's processors and memory:
+
+```
+$ sudo entanglement-admin resources
+desktop     sessions  time         CPU (average)  CPU busy (typical)  CPU busy (most)  memory (average)  memory peak (typical)  memory peak (most)
+----------  --------  -----------  -------------  ------------------  ---------------  ----------------  ---------------------  ------------------
+GNOME       31        96 h 40 min  0.18           1.10                2.08             1.05 GB           1.31 GB                1.92 GB
+KDE Plasma  8         20 h 15 min  0.14           0.95                1.62             880.0 MB          1.08 GB                1.40 GB
+```
+
+CPU is in processors (1.0 is one processor busy all the time), for the
+whole session, desktop and applications. **Average** is over the
+sessions' whole time (mostly idle). **Busy** is a session's busiest ten
+seconds: **typical** for the middle session, **most** for the busiest.
+Memory leaves out the file cache the system can drop. Like the CPU and
+MEMORY columns of `list`, they count everything the user ran on the
+server while the session was on, including other logins such as SSH.
+`--by user` shows who uses the most.
+
+`--by encoding` shows what encoding the connections' pictures and sound
+cost the server (part of the sessions' CPU above):
+
+```
+$ sudo entanglement-admin resources --by encoding
+encoding      connections  time         CPU time  CPU (average while connected)  CPU per picture
+------------  -----------  -----------  --------  -----------------------------  ---------------
+H.264         22           6 h 05 min   1752.0 s  0.08                           7.92 ms
+JPEG          3            50 min       90.0 s    0.03                           2.71 ms
+ZRLE          39           92 h 30 min  380.2 s   0.00                           4.10 ms
+Opus (sound)  17           40 h 12 min  95.3 s    0.00                           —
+```
+
+A connection is counted under each encoding it used; the time is those
+connections' whole time, so the average is low when they were mostly
+idle. **CPU per picture** is the better guide: H.264 is counted only for
+the pictures sent as H.264, ZRLE for the rest.
+
+Servers record these from 0.1.12 on.
+
+All four take the same options: `--since` and
 `--until` take a day (`2026-11-01`) or a number of days ago (`7d`; `0d`
 is today);
 `--user` shows one person's; `--format csv` or `--format json` is for
@@ -912,6 +964,8 @@ keeps, for each connection:
   how many as H.264 video, and the busiest moments;
 - how good the connection was: its round trips (the lowest, the typical
   one and the slow moments) and its throughput (6.11);
+- how much CPU time the server spent encoding its pictures (by kind:
+  H.264, JPEG, ZRLE, raw) and sound;
 - how the connection ended;
 - with the Entanglement client: its version and your computer's system
   (such as "Fedora Linux 45");
@@ -919,8 +973,9 @@ keeps, for each connection:
   the screen size and pixel ratio, the language and time zone, and
   whether it can decode H.264 video and use a microphone.
 
-And for each session: when it started and ended, the desktop, and how it
-ended. Nothing you type, see or copy in the session is recorded. Records
+And for each session: when it started and ended, the desktop, how it
+ended, and the CPU and memory it used (on average, its busiest ten
+seconds and its peak). Nothing you type, see or copy in the session is recorded. Records
 are deleted after 90 days unless the administrator chose otherwise. Ask
 your administrator whether they are on.
 
@@ -974,8 +1029,8 @@ What this means:
   at 1280×800, 6 at 1920×1080, 11 at 2560×1440. The test machines could
   not draw a full-screen video at 2560×1440 faster than 21 pictures a
   second; a faster server sends more, up to that cap.
-- **Sound** adds 128 kbit/s while something plays (the Entanglement
-  client and browsers; other VNC viewers that take sound get it
+- **Sound** adds about 100 kbit/s while something plays (130 with Best,
+  30 with Less Data; the Entanglement client and browsers; other VNC viewers that take sound get it
   uncompressed, 1.5 Mbit/s). The **microphone** sends about 32 kbit/s
   while in use.
 - **From the viewer** (keyboard and mouse) is a few kbit/s.
@@ -986,6 +1041,33 @@ same moment, so plan for roughly 8 × 3 Mbit/s plus the rest's averages:
 about 30 Mbit/s from the server. Each person's own connection needs
 2–5 Mbit/s to feel quick. `entanglement-admin bandwidth` (8.5) shows what
 your server's connections really used once connection records are on.
+
+**Processors and memory.** Measured in the test virtual machine (Fedora,
+GNOME, 1920×1080), for the whole session:
+
+| What the person does | CPU (processors) | Memory |
+|---|---|---|
+| Nothing (session idle, or nobody connected) | about 0 | 0.7–0.75 GB |
+| Office work, reading | 0.1–0.5 while typing or scrolling | about 1 GB |
+| Watching a full-screen video in Firefox | about 2 (1.8 on average) | 1.3–1.6 GB |
+
+Of that, encoding what is sent to the viewer takes (per picture, at
+1920×1080; pictures a second times this is the CPU):
+
+| Encoding | CPU per picture | Video at up to 60 pictures a second |
+|---|---|---|
+| H.264 (x264, in software) | 7–15 ms | about 0.3–0.5 processors |
+| JPEG (browsers without H.264) | about 3 ms | about 0.12 processors |
+| ZRLE (lossless; still pictures, typing) | about 3 ms while typing and scrolling, 14 ms for a whole changing screen | about 0.5 processors |
+| Opus (sound) | | about 0.02 processors while something plays |
+
+A hardware H.264 encoder (VA-API, 4.1) takes most of the H.264 work off
+the processors. Applications themselves (decoding the video, drawing web
+pages) take the rest. **An example:** 25 people, most doing office work,
+a few watching videos: plan about 8 processors (5 busy people at 1–2
+each, the rest near idle) and 25–35 GB of memory, plus the system's own.
+`entanglement-admin resources` (8.5) shows what your server's sessions
+really used.
 
 ### 8.8 Good to know
 

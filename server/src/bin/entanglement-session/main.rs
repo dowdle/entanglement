@@ -262,6 +262,8 @@ fn run(name: &str) -> Result<()> {
     let mut why_end: Option<String> = None;
     let mut agent_starts: Vec<Instant> = vec![Instant::now()];
     let mut ticks = 0u64;
+    // The user's CPU and memory, every five seconds (resources).
+    let mut meter = entanglement_server::resources::Meter::default();
     loop {
         let sig = wait_signal(&signals, Duration::from_secs(1));
         if sig > 0 && ending.is_none() {
@@ -312,6 +314,13 @@ fn run(name: &str) -> Result<()> {
             let _ = desktop_proc.wait();
             break;
         }
+        if ticks.is_multiple_of(5) && ending.is_none()
+            && let Some(s) = entanglement_server::resources::read(user.uid)
+        {
+            meter.add(s);
+            record.usage = meter.now().filter(|_| ticks > 0);
+            let _ = record.write();
+        }
         ticks += 1;
         if ticks.is_multiple_of(5) && ending.is_none() {
             collect_notes(&user, &record, &cfg, None);
@@ -358,7 +367,7 @@ fn run(name: &str) -> Result<()> {
     }
     collect_notes(&user, &record, &cfg, Some((now(), &why)));
     if cfg.connection_records {
-        let r = records::session_record(&user.name, &record.session, desktop.name(), record.started, now(), &why);
+        let r = records::session_record(&user.name, &record.session, desktop.name(), record.started, now(), &why, meter.figures());
         if let Err(e) = records::append(&[r], cfg.connection_records_days) {
             eprintln!("connection records: {e:#}");
         }

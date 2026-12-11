@@ -20,7 +20,7 @@ _entanglement_admin()
     local cur prev words cword
     _init_completion || return
 
-    local commands="list end config report history usage bandwidth --help"
+    local commands="list end config report history usage bandwidth resources --help"
     if ((cword == 1)); then
         COMPREPLY=($(compgen -W "$commands" -- "$cur"))
         return
@@ -43,7 +43,7 @@ _entanglement_admin()
         report)
             COMPREPLY=($(compgen -u -- "$cur"))
             ;;
-        history | usage | bandwidth)
+        history | usage | bandwidth | resources)
             case $prev in
                 --since | --until)
                     COMPREPLY=($(compgen -W "0d 1d 7d 30d 90d 365d $(date +%F)" -- "$cur"))
@@ -61,6 +61,7 @@ _entanglement_admin()
                     case $cmd in
                         usage) COMPREPLY=($(compgen -W "user desktop viewer" -- "$cur")) ;;
                         bandwidth) COMPREPLY=($(compgen -W "size viewer encoding user" -- "$cur")) ;;
+                        resources) COMPREPLY=($(compgen -W "desktop user encoding" -- "$cur")) ;;
                     esac
                     return
                     ;;
@@ -68,7 +69,7 @@ _entanglement_admin()
             local opts="--since --until --user --format"
             case $cmd in
                 history) opts+=" --sessions" ;;
-                usage | bandwidth) opts+=" --by" ;;
+                usage | bandwidth | resources) opts+=" --by" ;;
             esac
             # Each option once.
             local o left=

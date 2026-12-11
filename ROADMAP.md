@@ -896,6 +896,27 @@ connections feel quicker. In four parts:
   6.06 → 2.98 Mbit/s. What is left while typing is content: GNOME on EL10
   draws the document scrolling as about 40 pictures over 3 seconds where
   Fedora's came as a few.
+- **CPU and memory for planning — done 2026-12-10 (not released yet):**
+  each session's CPU and memory from its systemd slice
+  (`user-UID.slice`: `cpu.stat`, and `memory.current` without the
+  inactive file cache), sampled every 5 seconds by entanglement-session:
+  `entanglement-admin list` shows them now, session records keep the
+  average, busiest ten seconds and peak, and `entanglement-admin
+  resources` adds them up by desktop or user. The slice includes the
+  user's other logins (SSH). Each connection also records the CPU time
+  spent encoding, by kind: the agent's own threads around ZRLE, raw,
+  JPEG and Opus, and for H.264 the GStreamer threads, found by name (each
+  encoder's source is named `h264eN`; its streaming thread takes the
+  name and the x264 and conversion threads it starts inherit it).
+  `resources --by encoding` shows CPU time and CPU per picture. Measured
+  at 1920×1080 in the Fedora VM: H.264 7–15 ms a picture, JPEG 2.7 ms,
+  ZRLE 2.8 ms while typing and 14 ms for full-screen video, Opus about
+  0.02 processors while playing; a GNOME session idles at 0.7 GB and
+  takes about 2 processors and 1.3–1.6 GB playing a video in Firefox.
+- **Sound follows Picture Quality — done 2026-12-10:** Opus at 128
+  kbit/s with Best, 96 with Balanced (and Automatic), 32 with Less Data
+  (was 128, and 48 with Less Data). Measured with pink noise: 109 and
+  29 kbit/s.
 
 ### 10.5 Royalty-free video: VP9, later AV1 — not started
 - VP9 as an Entanglement picture encoding (an extension, like sound):
