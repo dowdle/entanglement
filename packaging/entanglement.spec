@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.2.0
+Version:        0.2.1
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -211,6 +211,10 @@ fi
 %endif
 
 %changelog
+* Mon Dec 14 2026 Entanglement developers - 0.2.1-1
+- entanglement-web answers /about.json (name and version, no login), so
+  tools such as VMpire can recognize it.
+
 * Thu Dec 10 2026 Entanglement developers - 0.2.0-1
 - CPU and memory of each session (entanglement-admin list, session
   records, entanglement-admin resources).

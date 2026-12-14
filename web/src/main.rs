@@ -315,8 +315,10 @@ fn content_type(p: &Path) -> &'static str {
 }
 
 async fn static_file(ctx: &Ctx, path: &str) -> Option<(&'static str, Vec<u8>)> {
-    if path.split(['?', '#']).next() == Some("/supported.json") {
-        return Some(("application/json", supported_json()));
+    match path.split(['?', '#']).next() {
+        Some("/supported.json") => return Some(("application/json", supported_json())),
+        Some("/about.json") => return Some(("application/json", about_json())),
+        _ => {}
     }
     let file = file_for(ctx, path)?;
     let meta = tokio::fs::metadata(&file).await.ok()?;
@@ -347,6 +349,13 @@ fn without_desktops(page: &[u8], desktops: &[Desktop]) -> Vec<u8> {
 /// /supported.json: the supported systems, and the desktops this server
 /// offers. (Not its system or versions: anyone can load the page before
 /// logging in.)
+/// Who answers on this port, for tools such as VMpire that look for
+/// Entanglement in a VM: the name and version only, no login needed.
+fn about_json() -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({"name": "entanglement", "title": "Entanglement", "version": env!("CARGO_PKG_VERSION")}))
+        .unwrap_or_default()
+}
+
 fn supported_json() -> Vec<u8> {
     let lists: Vec<_> = Supported::get()
         .0
@@ -419,6 +428,16 @@ mod tests {
         let page = b"<select id=\"desktop\">\n  <option value=\"gnome\">GNOME</option>\n  <option value=\"plasma\">KDE Plasma</option>\n</select>\n";
         assert_eq!(without_desktops(page, &[Desktop::Plasma]), b"<select id=\"desktop\">\n  <option value=\"gnome\">GNOME</option>\n</select>\n");
         assert_eq!(without_desktops(page, &[Desktop::Gnome, Desktop::Plasma]), b"<select id=\"desktop\">\n</select>\n");
+    }
+
+    #[test]
+    fn about() {
+        let j: serde_json::Value = serde_json::from_slice(&about_json()).unwrap();
+        assert_eq!(j["name"], "entanglement");
+        assert_eq!(j["version"], env!("CARGO_PKG_VERSION"));
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let (kind, body) = rt.block_on(static_file(&ctx(), "/about.json?x")).unwrap();
+        assert_eq!((kind, body), ("application/json", about_json()));
     }
 
     #[test]
