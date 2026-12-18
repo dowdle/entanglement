@@ -455,8 +455,17 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     Debian's 1.85 is too old); installs (with GNOME) and purges cleanly
     there; lintian: only the placeholder maintainer address unless
     DEBFULLNAME/DEBEMAIL are set. Sessions not yet tried on Debian.
-  - The web page uses noVNC's own H.264 decoder where it has one (1.6 and
-    newer, as in Debian 13) and its own with older ones.
+  - The web page uses its own H.264 decoder with every noVNC (since 0.9.0).
+    Until then it left that to noVNC 1.6 and newer (as in Debian 13), whose
+    decoder gives the browser each slice as a picture; x264 makes 4 for
+    each. Firefox with hardware decoding showed solid green (seen on two
+    laptops with System Monitor open), and in software 15 % of the
+    recorded screen was wrong; with whole pictures, none.
+    - Software decoding is asked for; a blank (green) picture or a decoder
+      error makes the page go on with JPEG. Tested in Chromium with
+      `drawImage` replaced by one that paints green: one picture, not
+      shown, then JPEG. Menu switch **Use Video for Moving Pictures**.
+    - To do: report the slices to noVNC.
   - Debian test VM (`entanglement-deb`, Debian 13, GNOME 48, Plasma 6.3)
     found and fixed:
     - KWin 6.3 gives its screen casting, fake input and clipboard

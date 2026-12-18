@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import RFB from './novnc/core/rfb.js';
-import { encodings } from './novnc/core/encodings.js';
 import Sound, { audioContext } from './sound.js';
-import H264Decoder, { ENCODING as H264, install as installH264, supported as h264Supported } from './h264.js';
+import H264Decoder, { ENCODING as H264, install as installH264, supported as h264Supported, want as wantH264 } from './h264.js';
 import { describe as describeQuality, install as installQuality, parse as parseQuality } from './quality.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,16 +12,31 @@ let rfb = null;
 let loggingOut = false;
 let lastError = '';
 let sound = null;
-// Moving pictures as H.264, where the browser decodes it: noVNC 1.6 and
-// newer do that themselves; for older ones the page adds a decoder.
-const novncH264 = encodings.encodingH264 !== undefined;
+// Moving pictures as H.264, where the browser decodes it (see h264.js) and
+// the menu's switch is on.
 let h264 = false;
+let videoOn = localStorage.getItem('entanglement.video') !== 'false';
+installH264(RFB);
+wantH264(false);
 h264Supported().then((ok) => {
     h264 = ok;
-    if (ok && !novncH264) {
-        installH264(RFB);
-    }
+    wantH264(h264 && videoOn);
+    $('video').hidden = !ok;
 });
+// Tells the server whether to send H.264 from now on, and has it send the
+// whole screen again.
+function changeVideo() {
+    wantH264(h264 && videoOn);
+    if (rfb?._rfbConnectionState === 'connected') {
+        rfb._sendEncodings();
+        RFB.messages.fbUpdateRequest(rfb._sock, false, 0, 0, rfb._fbWidth, rfb._fbHeight);
+    }
+}
+function h264Broken() {
+    h264 = false;
+    $('video').hidden = true;
+    changeVideo();
+}
 // The connection's quality, as the server says it (in the menu).
 installQuality(RFB, (text) => {
     const q = describeQuality(parseQuality(text));
@@ -228,9 +242,7 @@ function start() {
     $('screen').hidden = false;
     $('bar').hidden = false;
     rfb = new RFB($('screen'), ws, {});
-    if (h264 && !novncH264) {
-        rfb._decoders[H264] = new H264Decoder();
-    }
+    rfb._decoders[H264] = new H264Decoder(h264Broken);
     rfb.resizeSession = true;
     rfb.qualityLevel = Number(pictureLevel);
     rfb.scaleViewport = false;
@@ -301,6 +313,13 @@ function showToggles() {
     $('microphone').setAttribute('aria-checked', String(micAllowed));
 }
 showToggles();
+$('video').setAttribute('aria-checked', String(videoOn));
+$('video').addEventListener('click', () => {
+    videoOn = !videoOn;
+    localStorage.setItem('entanglement.video', String(videoOn));
+    $('video').setAttribute('aria-checked', String(videoOn));
+    changeVideo();
+});
 $('sound').addEventListener('click', () => {
     soundOn = !soundOn;
     localStorage.setItem('entanglement.sound', String(soundOn));
@@ -330,3 +349,6 @@ $('logout').addEventListener('click', () => {
         toggleMenu(false);
     }
 });
+
+// Everything is in place: people can log in.
+$('connect').disabled = false;

@@ -1,5 +1,12 @@
-// Entanglement web access: VNC's "Open H.264" encoding (50) for noVNC 1.5
-// (which has no decoder for it), with the browser's WebCodecs.
+// Entanglement web access: VNC's "Open H.264" encoding (50) for noVNC, with
+// the browser's WebCodecs. noVNC 1.5 has no decoder for it. 1.6 has one, but
+// it gives the browser each slice as if it were a picture, and x264 makes
+// several for each: with hardware decoding the screen went green (Firefox).
+// So this one is used with every noVNC.
+//
+// Pictures are decoded in software where the browser lets us choose. If they
+// still come out blank, or cannot be decoded, the page is told (`onBroken`)
+// and goes on without H.264.
 //
 // Each rectangle: its length, flags (1: start this rectangle's decoder
 // afresh, 2: all of them), then H.264 (Annex B). Pictures are decoded in
@@ -9,6 +16,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 export const ENCODING = 50;
+const HARDWARE = 'prefer-software';
+
+// Whether the server may send H.264 (the page's setting, and `broken`).
+let wanted = true;
+export function want(on) {
+    wanted = on;
+}
 
 // Whether this browser decodes H.264 (High profile covers the others).
 export async function supported() {
@@ -17,7 +31,7 @@ export async function supported() {
             return false;
         }
         for (const codec of ['avc1.42E01F', 'avc1.640028']) {
-            if (!(await VideoDecoder.isConfigSupported({ codec, optimizeForLatency: true })).supported) {
+            if (!(await VideoDecoder.isConfigSupported({ codec, optimizeForLatency: true, hardwareAcceleration: HARDWARE })).supported) {
                 return false;
             }
         }
@@ -25,6 +39,30 @@ export async function supported() {
     } catch {
         return false;
     }
+}
+
+// Whether a picture is what a decoder that failed leaves: all of it the
+// green that zeros stand for in video (its shade depends on the color
+// range). `small` is a canvas to look at it with.
+const SIDE = 16;
+let small = null;
+export function isBlank(pixels) {
+    for (let i = 0; i < pixels.length; i += 4) {
+        const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+        if (r > 8 || b > 8 || g < 60 || g > 160 || Math.abs(g - pixels[1]) > 3) {
+            return false;
+        }
+    }
+    return true;
+}
+function looksBlank(picture) {
+    if (!small) {
+        const c = document.createElement('canvas');
+        c.width = c.height = SIDE;
+        small = c.getContext('2d', { willReadFrequently: true });
+    }
+    small.drawImage(picture, 0, 0, SIDE, SIDE);
+    return isBlank(small.getImageData(0, 0, SIDE, SIDE).data);
 }
 
 // The NAL units' types in an access unit.
@@ -51,7 +89,10 @@ function codecOf(data) {
 
 // One rectangle's decoder.
 class Context {
-    constructor(width, height) {
+    constructor(width, height, onBroken) {
+        this.onBroken = onBroken;
+        this.broken = false;
+        this.drawn = 0;
         this.width = width;
         this.height = height;
         this.codec = null;
@@ -62,7 +103,7 @@ class Context {
             output: (frame) => this.output(frame),
             error: (e) => {
                 console.warn('H.264:', e);
-                this.flushWaiting();
+                this.fail();
             },
         });
     }
@@ -70,11 +111,30 @@ class Context {
     output(frame) {
         const picture = this.waiting.shift();
         if (picture) {
-            picture.getContext('2d').drawImage(frame, 0, 0, this.width, this.height);
+            const c = picture.getContext('2d');
+            if (!this.broken) {
+                c.drawImage(frame, 0, 0, this.width, this.height);
+                // The first ones, then one now and then.
+                if ((this.drawn < 30 || this.drawn % 60 === 0) && looksBlank(picture)) {
+                    console.warn('H.264: the browser decodes it to blank pictures');
+                    // (Nothing is drawn: the screen stays as it was.)
+                    c.clearRect(0, 0, this.width, this.height);
+                    this.fail();
+                }
+                this.drawn += 1;
+            }
             picture.complete = true;
             picture.dispatchEvent(new Event('load'));
         }
         frame.close();
+    }
+
+    fail() {
+        if (!this.broken) {
+            this.broken = true;
+            this.onBroken();
+        }
+        this.flushWaiting();
     }
 
     // Let the drawing queue go on (nothing to show).
@@ -90,11 +150,11 @@ class Context {
         if (key) {
             const codec = codecOf(data);
             if (codec && codec !== this.codec) {
-                this.decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: 'no-preference' });
+                this.decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: HARDWARE });
                 this.codec = codec;
             }
         }
-        if (this.decoder.state !== 'configured' || (!key && this.time === 0)) {
+        if (this.broken || this.decoder.state !== 'configured' || (!key && this.time === 0)) {
             // A delta frame with no key frame before it: nothing to draw.
             picture.complete = true;
             return;
@@ -113,7 +173,8 @@ class Context {
 }
 
 export default class H264Decoder {
-    constructor() {
+    constructor(onBroken) {
+        this.onBroken = onBroken;
         this.length = 0;
         this.flags = 0;
         this.contexts = new Map();
@@ -146,7 +207,7 @@ export default class H264Decoder {
             ctx = null;
         }
         if (!ctx) {
-            ctx = new Context(width, height);
+            ctx = new Context(width, height, this.onBroken);
             this.contexts.set(name, ctx);
         }
         const picture = document.createElement('canvas');
@@ -159,8 +220,9 @@ export default class H264Decoder {
     }
 }
 
-// Adds H.264 to the encodings noVNC asks for, first (preferred).
+// Adds H.264 to the encodings noVNC asks for, first (preferred), while it
+// is wanted.
 export function install(RFB) {
     const ask = RFB.messages.clientEncodings;
-    RFB.messages.clientEncodings = (sock, encodings) => ask(sock, [ENCODING, ...encodings.filter((e) => e !== ENCODING)]);
+    RFB.messages.clientEncodings = (sock, encodings) => ask(sock, [...(wanted ? [ENCODING] : []), ...encodings.filter((e) => e !== ENCODING)]);
 }

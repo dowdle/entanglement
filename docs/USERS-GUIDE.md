@@ -681,6 +681,7 @@ The small tab at the **top center** of the page opens the menu:
 | Menu item | What it does |
 |---|---|
 | **Full Screen** | uses the whole screen for the desktop |
+| **Use Video for Moving Pictures** | sends moving pictures as H.264 video (on by default; not shown where the browser cannot play it). Off, they come as JPEG pictures, which need more network capacity. |
 | **Play Sound** | plays the session's sound in the browser (on by default) |
 | **Use Microphone** | lets applications in the session use the browser's microphone. The browser asks your permission first; 🎙 on the menu tab shows when it is in use. |
 | **Send Ctrl+Alt+Del** | sends that key combination, which the browser or your computer would otherwise catch |
@@ -1111,6 +1112,7 @@ really used.
 | "Unknown server" appears again for a known server | The server's identity changed: ask your administrator before trusting it. |
 | The browser cannot reach the page | Is web access on (`systemctl status entanglement-web`) and is port 8443 open in the server's firewall? |
 | Web login fails, but SSH works | The SSH server must accept passwords from `localhost` (section 4.2). See `journalctl -u entanglement-web`. |
+| The browser's screen turns green or breaks up while something moves | Update the server to 0.9.0 or newer. Otherwise turn off **Use Video for Moving Pictures** in the web menu. |
 | The browser warns about the certificate | Expected with the self-signed certificate; configure a real one (section 4.2). |
 | "KDE Plasma 5 cannot be shared" | Plasma 5 (Enterprise Linux 9 has 5.27) sends no picture of a screen with no display; use GNOME there. |
 | KDE Plasma sessions fail on Debian 13 | Plasma 6.3 needs a graphics card with 3D acceleration on the server; use GNOME there. |
@@ -1271,6 +1273,13 @@ Version 1.0 follows once more people have tried it.
   the client, both ways, on GNOME and Plasma. Other viewers and the web
   page copy plain text, as before. See
   [Copy and paste](#66-copy-and-paste).
+- **Web access: no more green screen** while something moves (a system
+  monitor was enough). On servers with noVNC 1.6, such as Debian 13, the
+  browser was given video pictures in fragments. If a browser still cannot
+  play the video, the page goes on with JPEG pictures by itself, and its
+  menu can turn video off.
+- **Web login:** **Connect** can be pressed once the page is ready; before,
+  pressing it too early did nothing.
 - **This guide** has the release notes and the roadmap.
 
 ### 0.2.1 (December 14, 2026)
@@ -1838,8 +1847,17 @@ Yes, on both desktops: see [spikes/README.md](../spikes/README.md).
         Debian's 1.85 is too old); installs (with GNOME) and purges cleanly
         there; lintian: only the placeholder maintainer address unless
         DEBFULLNAME/DEBEMAIL are set. Sessions not yet tried on Debian.
-    - The web page uses noVNC's own H.264 decoder where it has one (1.6 and
-        newer, as in Debian 13) and its own with older ones.
+    - The web page uses its own H.264 decoder with every noVNC (since 0.9.0).
+        Until then it left that to noVNC 1.6 and newer (as in Debian 13), whose
+        decoder gives the browser each slice as a picture; x264 makes 4 for
+        each. Firefox with hardware decoding showed solid green (seen on two
+        laptops with System Monitor open), and in software 15 % of the
+        recorded screen was wrong; with whole pictures, none.
+        - Software decoding is asked for; a blank (green) picture or a decoder
+            error makes the page go on with JPEG. Tested in Chromium with
+            `drawImage` replaced by one that paints green: one picture, not
+            shown, then JPEG. Menu switch **Use Video for Moving Pictures**.
+        - To do: report the slices to noVNC.
     - Debian test VM (`entanglement-deb`, Debian 13, GNOME 48, Plasma 6.3)
         found and fixed:
         - KWin 6.3 gives its screen casting, fake input and clipboard
