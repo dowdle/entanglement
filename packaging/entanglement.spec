@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.9.0
+Version:        0.9.1
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -211,6 +211,9 @@ fi
 %endif
 
 %changelog
+* Fri Dec 18 2026 Entanglement developers - 0.9.1-1
+- entanglement-web: copy and paste of formatted text and pictures.
+
 * Fri Dec 18 2026 Entanglement developers - 0.9.0-1
 - entanglement-web: whole video pictures for the browser with noVNC 1.6
   (green screen in Firefox), JPEG if it cannot play them, a menu switch.

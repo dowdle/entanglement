@@ -4,6 +4,7 @@
 import RFB from './novnc/core/rfb.js';
 import Sound, { audioContext } from './sound.js';
 import H264Decoder, { ENCODING as H264, install as installH264, supported as h264Supported, want as wantH264 } from './h264.js';
+import { ENCODING as ENT_CLIPBOARD, HTML, PNG, Peer, TEXT, TO_VIEWER, TYPES } from './clipboard.js';
 import { describe as describeQuality, install as installQuality, parse as parseQuality } from './quality.js';
 
 const $ = (id) => document.getElementById(id);
@@ -44,7 +45,7 @@ installQuality(RFB, (text) => {
     $('quality-word').textContent = q.word;
     $('quality-meaning').textContent = q.meaning;
     $('quality-figures').textContent = q.lines.join('\n');
-});
+}, { [TO_VIEWER]: { encoding: ENT_CLIPBOARD, handle: (kind, data) => peer?.received(kind, data) } });
 // The picture quality: noVNC sends it as the standard quality level
 // (6 automatic, 9 best, 7 balanced, 2 less data); the server follows it
 // at once.
@@ -58,9 +59,20 @@ $('picture').addEventListener('change', () => {
 let soundOn = localStorage.getItem('entanglement.sound') !== 'false';
 let micAllowed = localStorage.getItem('entanglement.microphone') === 'true';
 // For tests and troubleshooting (from the browser's console).
-window.entanglement = { get sound() { return sound; }, get h264() { return h264; }, get rfb() { return rfb; } };
-// What the session's clipboard and this browser's had last.
+window.entanglement = { get sound() { return sound; }, get h264() { return h264; }, get rfb() { return rfb; }, get every() { return every; } };
+// What this computer's clipboard had last, as far as the page knows: its
+// text, and its picture's checksum.
 let lastClip = '';
+let lastPicture = '';
+// Formatted text and pictures, with sessions that take them (`every`);
+// otherwise noVNC's clipboard, which is text.
+let peer = null;
+let every = false;
+// What the session copied and this browser has not let us put on the
+// computer's clipboard: formats to bytes; and whether the next key or
+// click may do it.
+let untaken = null;
+let retry = false;
 
 $('host').textContent = location.hostname;
 $('user').value = localStorage.getItem('entanglement.user') || '';
@@ -242,6 +254,15 @@ function start() {
     $('screen').hidden = false;
     $('bar').hidden = false;
     rfb = new RFB($('screen'), ws, {});
+    every = false;
+    const socket = ws;
+    peer = new Peer((m) => {
+        // Between noVNC's own messages.
+        if (socket.readyState === WebSocket.OPEN) {
+            rfb?._sock.flush();
+            socket.send(m);
+        }
+    }, { hello: () => { every = true; }, offer: sessionCopied });
     rfb._decoders[H264] = new H264Decoder(h264Broken);
     rfb.resizeSession = true;
     rfb.qualityLevel = Number(pictureLevel);
@@ -251,6 +272,8 @@ function start() {
     rfb.addEventListener('connect', () => rfb?.focus());
     rfb.addEventListener('desktopname', (e) => { document.title = e.detail.name; });
     rfb.addEventListener('disconnect', (e) => {
+        peer?.close();
+        offerToTake(null);
         if (loggingOut) {
             showLogin('You have logged out.');
         } else if (e.detail.clean) {
@@ -279,6 +302,17 @@ async function readClipboard() {
         if (p.state === 'denied') {
             return;
         }
+        if (every && navigator.clipboard.read) {
+            const data = new Map();
+            for (const item of await navigator.clipboard.read()) {
+                for (const [format, type] of TYPES) {
+                    if (item.types.includes(type) && !data.has(format)) data.set(format, await item.getType(type));
+                }
+            }
+            // Nothing new here: then what the session copied meanwhile.
+            if (!(await sendCopied(data))) take();
+            return;
+        }
         const text = await navigator.clipboard.readText();
         if (text && text !== lastClip) {
             lastClip = text;
@@ -289,6 +323,159 @@ async function readClipboard() {
     }
 }
 window.addEventListener('focus', readClipboard);
+
+const bytesOf = async (blob) => new Uint8Array(await blob.arrayBuffer());
+
+// A picture as PNG, and its pixels' checksum: browsers pack a picture anew,
+// so its bytes do not tell whether it is the one this page put there.
+async function asPicture(blob) {
+    const bitmap = await createImageBitmap(blob);
+    const c = document.createElement('canvas');
+    [c.width, c.height] = [bitmap.width, bitmap.height];
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const sum = await crypto.subtle.digest('SHA-256', ctx.getImageData(0, 0, c.width, c.height).data);
+    const png = blob.type === 'image/png' ? blob : await new Promise((resolve) => c.toBlob(resolve, 'image/png'));
+    return { png, sum: `${c.width}x${c.height} ${[...new Uint8Array(sum)].join()}` };
+}
+
+// Offers the session what was copied on this computer (formats to blobs),
+// unless it is what the session had last. `asked`: the user pasted it here.
+async function sendCopied(blobs, asked = false) {
+    const data = new Map();
+    const text = blobs.has(TEXT) ? await blobs.get(TEXT).text() : '';
+    let news = asked;
+    if (text) {
+        data.set(TEXT, new TextEncoder().encode(text));
+        news ||= text !== lastClip;
+    }
+    if (blobs.has(HTML)) data.set(HTML, await bytesOf(blobs.get(HTML)));
+    let sum = '';
+    if (blobs.has(PNG)) {
+        const picture = await asPicture(blobs.get(PNG));
+        sum = picture.sum;
+        data.set(PNG, await bytesOf(picture.png));
+        news ||= sum !== lastPicture;
+    }
+    if (!data.size || !news || !peer) return false;
+    if (!peer.offer(data)) return false;
+    [lastClip, lastPicture] = [text, sum];
+    $('clipboard').value = text;
+    offerToTake(null);
+    return true;
+}
+
+function note(text) {
+    $('clipboard-note').textContent = text;
+    $('clipboard-note').hidden = !text;
+}
+
+// Shows (or hides) the menu's button for what this browser did not let the
+// page put on the clipboard.
+function offerToTake(data) {
+    untaken = data;
+    retry = Boolean(data) && document.hasFocus();
+    $('take-clipboard').hidden = !data;
+    const what = data?.has(PNG) ? 'a picture' : 'formatted text';
+    note(data ? `The session copied ${what}.` : '');
+}
+
+// The session copied something. Its formats are fetched at once, and the
+// browser is given them as they come: it lets a page do that only shortly
+// after a key or a click (Firefox), or with the page in front (Chromium).
+async function sessionCopied(offer, formats) {
+    peer.only(offer);
+    offerToTake(null);
+    if (!formats) return;
+    const asked = [...TYPES.keys()].filter((f) => formats & f).map((f) => [f, peer.fetch(offer, f)]);
+    const blobs = asked.map(([f, p]) => [f, p.then((d) => {
+        if (!d) throw new Error('the session did not give it');
+        return new Blob([d], { type: TYPES.get(f) });
+    })]);
+    blobs.forEach(([, b]) => b.catch(() => {}));
+    const written = write(blobs);
+    const data = new Map();
+    for (const [f, p] of asked) {
+        const d = await p;
+        if (d) data.set(f, d);
+    }
+    if (offer !== peer.latest || !data.size) return;
+    $('clipboard').value = data.has(TEXT) ? new TextDecoder().decode(data.get(TEXT)) : '';
+    if (await written) {
+        await nowHere(data);
+    } else if (offer === peer.latest) {
+        offerToTake(data);
+    }
+}
+
+// This computer's clipboard has what the session copied.
+async function nowHere(data) {
+    const picture = data.has(PNG) ? new Blob([data.get(PNG)], { type: 'image/png' }) : null;
+    lastPicture = picture ? await asPicture(picture).then((p) => p.sum, () => '') : '';
+    lastClip = data.has(TEXT) ? new TextDecoder().decode(data.get(TEXT)) : '';
+}
+
+// Puts formats (with promises of blobs) on this computer's clipboard.
+async function write(blobs) {
+    try {
+        await navigator.clipboard.write([new ClipboardItem(Object.fromEntries(blobs.map(([f, b]) => [TYPES.get(f), b])))]);
+        return true;
+    } catch (err) {
+        console.info('clipboard:', err);
+        return false;
+    }
+}
+
+// `clicked`: with the menu's button, so say it if that does not work.
+let taking = false;
+async function take(clicked = false) {
+    const data = untaken;
+    if (!data || taking) return;
+    taking = true;
+    const ok = await write([...data].map(([f, d]) => [f, new Blob([d], { type: TYPES.get(f) })]));
+    taking = false;
+    if (ok) {
+        if (untaken === data) {
+            offerToTake(null);
+            note('Copied to this computer.');
+        }
+        await nowHere(data);
+    } else if (untaken === data && clicked) {
+        note('The browser does not let this page use the clipboard.');
+    }
+}
+// The next key or click in the session, as long as the page stays in
+// front: later, something else may have been copied on this computer.
+// (Not every key counts for the browser: Shift alone does not in Firefox.)
+for (const e of ['keydown', 'pointerup']) {
+    window.addEventListener(e, () => { if (retry && (navigator.userActivation?.isActive ?? true)) take(); }, true);
+}
+window.addEventListener('blur', () => { retry = false; });
+$('take-clipboard').addEventListener('click', () => take(true));
+
+// Pictures and formatted text pasted into the menu's box go to the session.
+$('clipboard').addEventListener('paste', (e) => {
+    const items = [...(e.clipboardData?.items ?? [])];
+    const picture = items.find((i) => i.kind === 'file' && i.type.startsWith('image/'));
+    const text = e.clipboardData.getData('text/plain');
+    const html = e.clipboardData.getData('text/html');
+    if (!picture && !(text && html)) return;
+    if (!every) {
+        if (picture) note('This session takes only text.');
+        return;
+    }
+    e.preventDefault();
+    const blobs = new Map();
+    if (text) blobs.set(TEXT, new Blob([text]));
+    if (html) blobs.set(HTML, new Blob([html]));
+    if (picture) blobs.set(PNG, picture.getAsFile());
+    note('Sending…');
+    sendCopied(blobs, true).then(
+        (ok) => note(ok ? `${picture ? 'The picture' : 'The text'} is on the session's clipboard: paste it there.` : 'That cannot be sent (too large?).'),
+        () => note('The browser cannot read that picture.'),
+    );
+});
 
 function toggleMenu(open) {
     $('menu').hidden = !open;
@@ -337,8 +524,14 @@ $('ctrl-alt-del').addEventListener('click', () => {
     toggleMenu(false);
 });
 $('send-clipboard').addEventListener('click', () => {
-    lastClip = $('clipboard').value;
-    rfb?.clipboardPasteFrom(lastClip);
+    const text = $('clipboard').value;
+    if (every) {
+        offerToTake(null);
+        peer.offer(new Map([[TEXT, new TextEncoder().encode(text)]]));
+    } else {
+        lastClip = text;
+        rfb?.clipboardPasteFrom(text);
+    }
     toggleMenu(false);
 });
 $('disconnect').addEventListener('click', () => rfb?.disconnect());

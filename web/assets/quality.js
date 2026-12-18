@@ -63,11 +63,13 @@ export function describe(q) {
 }
 
 // Makes noVNC ask for the quality message and hand it to `onQuality`
-// (text). Only that Entanglement message is asked for, so it is the only
-// one that comes.
-export function install(RFB, onQuality) {
+// (text). `others`: the same for more Entanglement messages, by operation:
+// the pseudo-encoding that asks for them, and what takes their third byte
+// and data. No others are asked for, so none come.
+export function install(RFB, onQuality, others = {}) {
+    const asked = [ENCODING, ...Object.values(others).map((o) => o.encoding)];
     const ask = RFB.messages.clientEncodings;
-    RFB.messages.clientEncodings = (sock, encodings) => ask(sock, [...encodings.filter((e) => e !== ENCODING), ENCODING]);
+    RFB.messages.clientEncodings = (sock, encodings) => ask(sock, [...encodings.filter((e) => !asked.includes(e)), ...asked]);
     const normal = RFB.prototype._normalMsg;
     RFB.prototype._normalMsg = function () {
         const sock = this._sock;
@@ -77,16 +79,24 @@ export function install(RFB, onQuality) {
         if (sock.rQwait('Entanglement message', 8)) return false;
         sock.rQskipBytes(1);
         const op = sock.rQshift8();
-        sock.rQskipBytes(2);
-        if (op !== QUALITY) {
+        const kind = sock.rQshift8();
+        sock.rQskipBytes(1);
+        const other = others[op];
+        if (op !== QUALITY && !other) {
             return this._fail(`Unexpected Entanglement message (${op})`);
         }
         const length = sock.rQshift32();
-        if (length > 4096) {
-            return this._fail('The quality message is too large');
+        if (length > (other ? 1 << 20 : 4096)) {
+            return this._fail('An Entanglement message is too large');
         }
         if (sock.rQwait('Entanglement message', length, 8)) return false;
-        onQuality(new TextDecoder().decode(sock.rQshiftBytes(length)));
+        // (A copy: noVNC may reuse its buffer.)
+        const data = length ? sock.rQshiftBytes(length).slice() : new Uint8Array(0);
+        if (other) {
+            other.handle(kind, data);
+        } else {
+            onQuality(new TextDecoder().decode(data));
+        }
         return true;
     };
 }

@@ -16,7 +16,7 @@ Linux 9 and 10 (RPM) and Debian (.deb). What comes next is in
 [ROADMAP.md](ROADMAP.md).
 
 **Using it:** the [User's Guide](docs/USERS-GUIDE.md) (also as a
-[PDF](docs/Entanglement-Users-Guide.pdf)) covers installing, firewalls,
+[PDF](docs/Entanglement-Users-Guide-0.9.1.pdf)) covers installing, firewalls,
 the client, the web access and administration.
 
 ## Goals
@@ -277,8 +277,8 @@ minutes, logins from it are refused for a while.
 
 In the browser, the session follows the window's size; the tab at the
 top of the screen opens a menu (full screen, Ctrl+Alt+Del, the clipboard,
-disconnecting and logging out). Text copied in the session goes to the
-browser's clipboard. Text copied on the client computer goes to the
+disconnecting and logging out). Text, formatted text and pictures copied
+in the session go to the browser's clipboard. What is copied on the client computer goes to the
 session when the page comes back to the front in Chromium-based browsers
 (after allowing it once); in others, through the menu's clipboard box.
 Sound plays in the browser (**Play Sound** in the menu, on unless

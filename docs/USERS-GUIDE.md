@@ -2,7 +2,7 @@
 
 # Entanglement User's Guide
 
-Version 0.9.0 · December 2026
+Version 0.9.1 · December 2026
 
 Entanglement is free software, licensed under the GNU General Public
 License, version 3 or later. Source code and packages:
@@ -142,26 +142,26 @@ There are three packages:
 **On Fedora:**
 
 ```
-sudo dnf install ./entanglement-server-0.9.0-1.fc45.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.1-1.fc45.x86_64.rpm
 ```
 
 **On Enterprise Linux 10** (RHEL 10, AlmaLinux, Rocky Linux):
 
 ```
-sudo dnf install ./entanglement-server-0.9.0-1.el10.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.1-1.el10.x86_64.rpm
 ```
 
 **On Enterprise Linux 9** (GNOME only: its KDE Plasma 5 cannot be
 shared):
 
 ```
-sudo dnf install ./entanglement-server-0.9.0-1.el9.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.1-1.el9.x86_64.rpm
 ```
 
 **On Debian:**
 
 ```
-sudo apt install ./entanglement-server_0.9.0-1_amd64.deb
+sudo apt install ./entanglement-server_0.9.1-1_amd64.deb
 ```
 
 On Enterprise Linux, **web access** (noVNC) and **KDE Plasma** come from
@@ -215,10 +215,10 @@ starting screen size, the session limit, and more. See
 On the server, after the server package:
 
 ```
-sudo dnf install ./entanglement-web-0.9.0-1.fc45.x86_64.rpm     # Fedora
-sudo dnf install ./entanglement-web-0.9.0-1.el10.x86_64.rpm     # EL 10
-sudo dnf install ./entanglement-web-0.9.0-1.el9.x86_64.rpm      # EL 9
-sudo apt install ./entanglement-web_0.9.0-1_amd64.deb           # Debian
+sudo dnf install ./entanglement-web-0.9.1-1.fc45.x86_64.rpm     # Fedora
+sudo dnf install ./entanglement-web-0.9.1-1.el10.x86_64.rpm     # EL 10
+sudo dnf install ./entanglement-web-0.9.1-1.el9.x86_64.rpm      # EL 9
+sudo apt install ./entanglement-web_0.9.1-1_amd64.deb           # Debian
 ```
 
 (On Enterprise Linux, with EPEL on: section 4.1.)
@@ -265,9 +265,9 @@ within 15 minutes, logins from that address are refused for a while.
 On each person's computer:
 
 ```
-sudo dnf install ./entanglement-client-0.9.0-1.fc45.x86_64.rpm   # Fedora
-sudo dnf install ./entanglement-client-0.9.0-1.el10.x86_64.rpm   # EL 10
-sudo apt install ./entanglement-client_0.9.0-1_amd64.deb         # Debian
+sudo dnf install ./entanglement-client-0.9.1-1.fc45.x86_64.rpm   # Fedora
+sudo dnf install ./entanglement-client-0.9.1-1.el10.x86_64.rpm   # EL 10
+sudo apt install ./entanglement-client_0.9.1-1_amd64.deb         # Debian
 ```
 
 There is no client for Enterprise Linux 9 (its GTK and libadwaita are
@@ -521,8 +521,9 @@ it off.
   picture or formatted text that had arrived completely.
 - **Files** are not copied this way: use a [shared folder](#67-sharing-a-folder).
 - **Formatted text and pictures need** Entanglement 0.9.0 or newer on both
-  the server and your computer. With an older version on either side, with
-  other VNC viewers and in the web page, plain text is copied.
+  the server and your computer. With an older version on either side, and
+  with other VNC viewers, plain text is copied. For the web page, see
+  [Copy and paste in the browser](#72-copy-and-paste-in-the-browser).
 
 ### 6.7 Sharing a folder
 
@@ -685,7 +686,8 @@ The small tab at the **top center** of the page opens the menu:
 | **Play Sound** | plays the session's sound in the browser (on by default) |
 | **Use Microphone** | lets applications in the session use the browser's microphone. The browser asks your permission first; 🎙 on the menu tab shows when it is in use. |
 | **Send Ctrl+Alt+Del** | sends that key combination, which the browser or your computer would otherwise catch |
-| **Clipboard** | a box showing text copied in the session; text typed or pasted here goes to the session with **Send to the Session's Clipboard** |
+| **Clipboard** | a box showing text copied in the session; text typed here goes to the session with **Send to the Session's Clipboard**, and pictures can be pasted here (see 7.2) |
+| **Copy to This Computer** | shown when the session copied something that the browser has not let the page pass on yet |
 | **Picture quality** | Automatic, Best, Balanced or Less data (slow connections): see 6.12 |
 | **Connection** | how good the connection to the server is: the round trip, the throughput and what is being sent now (see 6.11) |
 | **Disconnect** | closes the connection; your session keeps running |
@@ -693,11 +695,26 @@ The small tab at the **top center** of the page opens the menu:
 
 ### 7.2 Copy and paste in the browser
 
-- Text copied **in the session** goes to your computer's clipboard.
-- Text copied **on your computer** goes to the session when you return to
-  the browser tab, in Chrome, Edge and other Chromium-based browsers
-  (they ask permission once). In other browsers, paste it into the menu's
-  **Clipboard** box and click **Send to the Session's Clipboard**.
+Text, formatted text and pictures can be copied both ways. Browsers limit
+what a page may do with your computer's clipboard, so it is not quite as
+automatic as in the client.
+
+- **From the session to your computer:** what you copy goes to your
+  computer's clipboard by itself. If the browser does not allow that at
+  the moment, the page tries again when you next type or click in it, and
+  the menu has the button **Copy to This Computer**. (Firefox allows it
+  only just after a key or a click; a large picture on a slow connection
+  may arrive too late for that.)
+- **From your computer to the session, in Chrome, Edge and other
+  Chromium-based browsers:** what you copied goes to the session when you
+  return to the browser tab. They ask permission once.
+- **From your computer to the session, in Firefox and others:** open the
+  menu and paste into the **Clipboard** box. A picture or formatted text
+  goes to the session at once; for plain text, click **Send to the
+  Session's Clipboard**. Then paste in the session.
+- The limits are those of the client: 50 MB for a picture, 10 MB for text.
+- A session that was already running when the server was upgraded to 0.9.0
+  copies only plain text until you log out of it.
 
 ### 7.3 What the browser cannot do
 
@@ -1264,7 +1281,13 @@ are at <https://github.com/dowdle/entanglement/releases>. Sessions that are
 running during an upgrade keep the old version until they end. How to
 install or upgrade is in [chapter 4](#4-installing).
 
-### 0.9.0 (December 2026)
+### 0.9.1 (December 2026)
+
+- **Copy and paste of formatted text and pictures in the web page**, both
+  ways, as far as browsers allow it. See
+  [Copy and paste in the browser](#72-copy-and-paste-in-the-browser).
+
+### 0.9.0 (December 18, 2026)
 
 The number is much higher because Entanglement is in regular use by now.
 Version 1.0 follows once more people have tried it.
@@ -1726,8 +1749,20 @@ Yes, on both desktops: see [spikes/README.md](../spikes/README.md).
             GNOME session, both ways; a 30-second transfer is not given up by
             Mutter or KWin; disconnecting. Test tools: `vm/gtkclip.py`,
             `vm/richvnc.py`.
-    - Later: formatted text and pictures in the web page (as far as browsers
-        allow), primary selection.
+    - The same in the web page, for 0.9.1 (2026-12-18):
+        - `web/assets/clipboard.js` speaks the same messages (tests:
+            `node --test web/tests/`); they go into noVNC's WebSocket between its
+            own messages. Sessions without them keep noVNC's clipboard (text).
+        - Firefox 162 lets a page write to the clipboard only just after a key
+            or a click, and not every key counts (Ctrl+C and letters do, Shift
+            does not); reading is not possible without a question each time, so
+            pictures are pasted into the menu's box. Chromium reads when the tab
+            gets the focus, once allowed.
+        - Browsers pack pictures anew: a checksum of the pixels tells whether a
+            picture is the one the page put there.
+        - Tested with `vm/webclip.py` (Chromium, noVNC 1.5 and 1.6) and
+            `vm/webclip-firefox.py` (Firefox in bob's Plasma session).
+    - Later: primary selection.
 - Sharing a folder of the client computer with the session: done.
     - The client runs OpenSSH's `sftp-server` in a bubblewrap sandbox
         (`--unshare-all`; /usr and a few /etc files read-only, the folder at
@@ -1857,7 +1892,8 @@ Yes, on both desktops: see [spikes/README.md](../spikes/README.md).
             error makes the page go on with JPEG. Tested in Chromium with
             `drawImage` replaced by one that paints green: one picture, not
             shown, then JPEG. Menu switch **Use Video for Moving Pictures**.
-        - To do: report the slices to noVNC.
+        - noVNC knows (issue 2111, proposed fix 2119): tested with our
+            recording, and the result posted there (2026-12-18).
     - Debian test VM (`entanglement-deb`, Debian 13, GNOME 48, Plasma 6.3)
         found and fixed:
         - KWin 6.3 gives its screen casting, fake input and clipboard

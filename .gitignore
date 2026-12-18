@@ -9,6 +9,8 @@ target/
 !/vm/rawvnc.py
 !/vm/gtkclip.py
 !/vm/richvnc.py
+!/vm/webclip.py
+!/vm/webclip-firefox.py
 !/vm/h264vnc.py
 !/vm/bwvnc.py
 !/vm/bw-setup.py

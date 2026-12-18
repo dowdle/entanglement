@@ -334,8 +334,20 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
       GNOME session, both ways; a 30-second transfer is not given up by
       Mutter or KWin; disconnecting. Test tools: `vm/gtkclip.py`,
       `vm/richvnc.py`.
-  - Later: formatted text and pictures in the web page (as far as browsers
-    allow), primary selection.
+  - The same in the web page, for 0.9.1 (2026-12-18):
+    - `web/assets/clipboard.js` speaks the same messages (tests:
+      `node --test web/tests/`); they go into noVNC's WebSocket between its
+      own messages. Sessions without them keep noVNC's clipboard (text).
+    - Firefox 162 lets a page write to the clipboard only just after a key
+      or a click, and not every key counts (Ctrl+C and letters do, Shift
+      does not); reading is not possible without a question each time, so
+      pictures are pasted into the menu's box. Chromium reads when the tab
+      gets the focus, once allowed.
+    - Browsers pack pictures anew: a checksum of the pixels tells whether a
+      picture is the one the page put there.
+    - Tested with `vm/webclip.py` (Chromium, noVNC 1.5 and 1.6) and
+      `vm/webclip-firefox.py` (Firefox in bob's Plasma session).
+  - Later: primary selection.
 - Sharing a folder of the client computer with the session: done.
   - The client runs OpenSSH's `sftp-server` in a bubblewrap sandbox
     (`--unshare-all`; /usr and a few /etc files read-only, the folder at
@@ -465,7 +477,8 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
       error makes the page go on with JPEG. Tested in Chromium with
       `drawImage` replaced by one that paints green: one picture, not
       shown, then JPEG. Menu switch **Use Video for Moving Pictures**.
-    - To do: report the slices to noVNC.
+    - noVNC knows (issue 2111, proposed fix 2119): tested with our
+      recording, and the result posted there (2026-12-18).
   - Debian test VM (`entanglement-deb`, Debian 13, GNOME 48, Plasma 6.3)
     found and fixed:
     - KWin 6.3 gives its screen casting, fake input and clipboard

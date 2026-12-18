@@ -7,8 +7,9 @@ styles, which Google Chrome or Chromium prints to PDF. Run from anywhere:
     docs/build-pdf.py [OUTPUT.pdf]
     docs/build-pdf.py --roadmap       copies ROADMAP.md into the guide
 
-The default output is docs/Entanglement-Users-Guide.pdf. The guide's last
-chapter is a copy of ROADMAP.md, which the second form makes; the first
+The default output is docs/Entanglement-Users-Guide-VERSION.pdf, with the
+version the guide names; it takes the place of the one for the version
+before, and README.md's link follows. The guide's last chapter is a copy of ROADMAP.md, which the second form makes; the first
 refuses to build while that copy is out of date, or while the release notes
 (the chapter before it) lack the version the guide names. Needs
 python3-markdown and google-chrome or chromium.
@@ -29,6 +30,8 @@ import markdown
 DOCS = pathlib.Path(__file__).resolve().parent
 SOURCE = DOCS / "USERS-GUIDE.md"
 ROADMAP = DOCS.parent / "ROADMAP.md"
+README = DOCS.parent / "README.md"
+NAME = "Entanglement-Users-Guide"
 ROADMAP_HEADING = "## 12. Roadmap"
 ROADMAP_INTRO = """What has been done and what may come: a copy of `ROADMAP.md` in
 Entanglement's repository, as it was for this version. It is a working
@@ -118,12 +121,11 @@ def update_roadmap():
 
 def main():
     p = argparse.ArgumentParser(description="Builds the User's Guide PDF.")
-    p.add_argument("output", nargs="?", metavar="OUTPUT.pdf", default=DOCS / "Entanglement-Users-Guide.pdf")
+    p.add_argument("output", nargs="?", metavar="OUTPUT.pdf", help="(default: docs/Entanglement-Users-Guide-VERSION.pdf)")
     p.add_argument("--roadmap", action="store_true", help="copy ROADMAP.md into the guide's last chapter, and stop")
     args = p.parse_args()
     if args.roadmap:
         return update_roadmap()
-    output = pathlib.Path(args.output).resolve()
     text = SOURCE.read_text()
     if not text.endswith("\n" + roadmap_chapter()):
         sys.exit("The guide's roadmap chapter differs from ROADMAP.md: run docs/build-pdf.py --roadmap")
@@ -134,6 +136,7 @@ def main():
     number = re.match(r"Version (\d+(?:\.\d+)+)", version).group(1)
     if f"\n### {number} (" not in text:
         sys.exit(f"The guide's release notes have no section for {number}")
+    output = pathlib.Path(args.output).resolve() if args.output else DOCS / f"{NAME}-{number}.pdf"
     contents = re.search(r"\*\*Contents\*\*\n\n(.*?)\n\n", head + "\n\n", re.S).group(1)
 
     html_body = markdown.markdown(body, extensions=["tables", "fenced_code", "toc", "attr_list", "md_in_html"])
@@ -167,6 +170,11 @@ def main():
                         "--no-pdf-header-footer", "--allow-file-access-from-files", "--run-all-compositor-stages-before-draw",
                         "--virtual-time-budget=5000", f"--print-to-pdf={output}", html.as_uri()],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not args.output:
+        for old in DOCS.glob(f"{NAME}*.pdf"):
+            if old != output:
+                old.unlink()
+        README.write_text(re.sub(rf"docs/{NAME}[-.\d]*\.pdf", f"docs/{output.name}", README.read_text()))
     print(output)
 
 
