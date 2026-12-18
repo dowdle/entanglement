@@ -7,6 +7,8 @@ target/
 !/vm/sync.sh
 !/vm/view-test.sh
 !/vm/rawvnc.py
+!/vm/gtkclip.py
+!/vm/richvnc.py
 !/vm/bwvnc.py
 !/vm/bw-setup.py
 !/vm/bw-run.sh

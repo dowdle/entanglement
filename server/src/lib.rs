@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+pub mod clipboard;
 pub mod records;
 pub mod resources;
 pub mod systems;

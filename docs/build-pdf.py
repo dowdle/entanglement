@@ -5,13 +5,18 @@ The Markdown becomes one HTML page (python3-markdown) with a cover and print
 styles, which Google Chrome or Chromium prints to PDF. Run from anywhere:
 
     docs/build-pdf.py [OUTPUT.pdf]
+    docs/build-pdf.py --roadmap       copies ROADMAP.md into the guide
 
-The default output is docs/Entanglement-Users-Guide.pdf. Needs
+The default output is docs/Entanglement-Users-Guide.pdf. The guide's last
+chapter is a copy of ROADMAP.md, which the second form makes; the first
+refuses to build while that copy is out of date, or while the release notes
+(the chapter before it) lack the version the guide names. Needs
 python3-markdown and google-chrome or chromium.
 
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+import argparse
 import pathlib
 import re
 import shutil
@@ -23,7 +28,13 @@ import markdown
 
 DOCS = pathlib.Path(__file__).resolve().parent
 SOURCE = DOCS / "USERS-GUIDE.md"
-OUTPUT = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DOCS / "Entanglement-Users-Guide.pdf"
+ROADMAP = DOCS.parent / "ROADMAP.md"
+ROADMAP_HEADING = "## 12. Roadmap"
+ROADMAP_INTRO = """What has been done and what may come: a copy of `ROADMAP.md` in
+Entanglement's repository, as it was for this version. It is a working
+document for developers, with technical notes; the release notes in
+[chapter 11](#11-release-notes) say more briefly what each version brought.
+Plans change as the work goes on."""
 
 CSS = """
 @page { size: Letter; margin: 0.8in 0.85in 0.85in 0.85in;
@@ -49,6 +60,7 @@ h2 { font-size: 19pt; margin: 0 0 .5em; padding-bottom: .25em; border-bottom: 3p
      border-image: linear-gradient(90deg, #e0261b 0 8%, #1f63e0 8% 16%, #d0d4da 16% 100%) 1; }
 h2.chapter { break-before: page; }
 h3 { font-size: 13pt; margin: 1.5em 0 .4em; }
+h4 { font: 700 11pt Cantarell, 'Noto Sans', sans-serif; margin: 1.3em 0 .4em; break-after: avoid; }
 p, li { orphans: 3; widows: 3; }
 p:has(+ pre), p:has(+ table), p:has(+ p > img:only-child) { break-after: avoid; }
 a { color: #1f63e0; text-decoration: none; }
@@ -71,12 +83,57 @@ hr { display: none; }
 """
 
 
-def main():
+def roadmap_chapter():
+    """ROADMAP.md as the guide's last chapter: its title dropped, its stages
+    sections of the chapter, and its indents doubled, since Python's Markdown
+    takes a nested list only from four spaces (GitHub, from two)."""
+    lines = ROADMAP.read_text().rstrip("\n").split("\n")
+    assert lines[0].startswith("# "), "ROADMAP.md starts with its title"
+    out, section = [], 0
+    for line in lines[1:]:
+        if line.startswith("## "):
+            section += 1
+            line = f"### 12.{section} " + re.sub(r"^(\d+[a-z]?)\. ", r"Stage \1: ", line[3:])
+        elif line.startswith("### "):
+            line = "#### " + re.sub(r"^(\d+\.\d+) ", r"Stage \1: ", line[4:])
+        else:
+            # A list right after a paragraph needs a blank line before it.
+            if line.startswith("- ") and out[-1] and not out[-1].startswith(("- ", " ", "#")):
+                out.append("")
+            line = " " * (len(line) - len(line.lstrip(" "))) + line
+            # Links are from the repository's folder; the guide is in docs.
+            line = re.sub(r"\]\((?!https?:|#)", "](../", line)
+        out.append(line)
+    return f"{ROADMAP_HEADING}\n\n{ROADMAP_INTRO}\n" + "\n".join(out) + "\n"
+
+
+def update_roadmap():
     text = SOURCE.read_text()
+    at = text.find(f"\n{ROADMAP_HEADING}\n")
+    if at < 0:
+        sys.exit(f"USERS-GUIDE.md has no '{ROADMAP_HEADING}' chapter, which must come last")
+    SOURCE.write_text(text[:at + 1] + roadmap_chapter())
+    print(SOURCE)
+
+
+def main():
+    p = argparse.ArgumentParser(description="Builds the User's Guide PDF.")
+    p.add_argument("output", nargs="?", metavar="OUTPUT.pdf", default=DOCS / "Entanglement-Users-Guide.pdf")
+    p.add_argument("--roadmap", action="store_true", help="copy ROADMAP.md into the guide's last chapter, and stop")
+    args = p.parse_args()
+    if args.roadmap:
+        return update_roadmap()
+    output = pathlib.Path(args.output).resolve()
+    text = SOURCE.read_text()
+    if not text.endswith("\n" + roadmap_chapter()):
+        sys.exit("The guide's roadmap chapter differs from ROADMAP.md: run docs/build-pdf.py --roadmap")
     # The cover replaces the Markdown's title block (logo, title, version,
     # licence, contents), which is for reading on GitHub.
     head, body = text.split("\n---\n", 1)
     version = re.search(r"^Version .*$", head, re.M).group(0)
+    number = re.match(r"Version (\d+(?:\.\d+)+)", version).group(1)
+    if f"\n### {number} (" not in text:
+        sys.exit(f"The guide's release notes have no section for {number}")
     contents = re.search(r"\*\*Contents\*\*\n\n(.*?)\n\n", head + "\n\n", re.S).group(1)
 
     html_body = markdown.markdown(body, extensions=["tables", "fenced_code", "toc", "attr_list", "md_in_html"])
@@ -108,9 +165,9 @@ def main():
         html.write_text(page)
         subprocess.run([chrome, "--headless", "--disable-gpu", "--no-sandbox", f"--user-data-dir={tmp}/profile",
                         "--no-pdf-header-footer", "--allow-file-access-from-files", "--run-all-compositor-stages-before-draw",
-                        "--virtual-time-budget=5000", f"--print-to-pdf={OUTPUT}", html.as_uri()],
+                        "--virtual-time-budget=5000", f"--print-to-pdf={output}", html.as_uri()],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print(OUTPUT)
+    print(output)
 
 
 if __name__ == "__main__":

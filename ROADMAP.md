@@ -317,7 +317,25 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     folder offer is not sent and shares are refused. Tested in the VM
     with test viewers: to-session (in yes, out no, no folder offer),
     from-session (out yes, in no, folders offered).
-  - Later: other formats (HTML, images), primary selection.
+  - Formatted text (HTML) and pictures (PNG), for 0.9.0 (2026-12-18):
+    - Own messages ("Ent" 7, `server/src/clipboard.rs`, used by the agent
+      and the client): an offer, then each format in pieces when it is
+      asked for. Other viewers and older versions keep to text.
+    - Clipboard managers (GNOME Shell's, Klipper) ask for everything at
+      once, so "only when pasted" does not hold in practice. Each format is
+      therefore fetched once, however many ask, and what may be on its way
+      follows the connection's speed (0.2 s worth, 64 KB to 1 MB).
+    - Text is always fetched at once; text and whatever else has arrived
+      whole outlive the connection.
+    - The client refuses to give what was copied after its last offer (in
+      another application).
+    - Tested in the VM with a 9.5 MB picture, HTML and a JPEG: test viewer
+      ↔ GNOME and Plasma, and the client in bob's Plasma session ↔ alice's
+      GNOME session, both ways; a 30-second transfer is not given up by
+      Mutter or KWin; disconnecting. Test tools: `vm/gtkclip.py`,
+      `vm/richvnc.py`.
+  - Later: formatted text and pictures in the web page (as far as browsers
+    allow), primary selection.
 - Sharing a folder of the client computer with the session: done.
   - The client runs OpenSSH's `sftp-server` in a bubblewrap sandbox
     (`--unshare-all`; /usr and a few /etc files read-only, the folder at
@@ -703,7 +721,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   denials), AlmaLinux 10.3 and Debian 13 (`--server-info`: Plasma 6.7
   and 6.3 usable with the 3D graphics note; the page offers both).
 
-## 9. Connection records for administrators — done 2026-12-08 (not released yet)
+## 9. Connection records for administrators — done 2026-12-08, released in 0.1.9
 Decided with the user: off by default (`connection_records = no`),
 kept 90 days (`connection_records_days`, 0: until deleted).
 - `entanglement-connect` (the user) leaves a note per connection in
@@ -739,11 +757,11 @@ kept 90 days (`connection_records_days`, 0: until deleted).
   and scale used during a connection, and whether the microphone and
   H.264 were actually used.
 
-## 10. Bandwidth and connection quality — in progress
+## 10. Bandwidth and connection quality — done, except 10.5 (put off)
 How much network a connection uses, to plan for it, and making slow
 connections feel quicker. In four parts:
 
-### 10.1 Measuring each connection — done 2026-12-09 (not released yet)
+### 10.1 Measuring each connection — done 2026-12-09, released in 0.1.10
 - The agent counts each viewer's bytes by kind (out: picture, sound,
   clipboard, files, other; in: keyboard and mouse, microphone, clipboard,
   files, other), its picture updates and how many were H.264, the busiest
@@ -766,7 +784,7 @@ connections feel quicker. In four parts:
   denials. First figures: an idle-ish GNOME session at 1214×726 over the
   client averaged 1.8 Mbit/s with its busiest ten seconds at 3.6 Mbit/s.
 
-### 10.2 Planning figures — done 2026-12-09 (not released yet)
+### 10.2 Planning figures — done 2026-12-09, released in 0.1.10
 - `vm/bwvnc.py`: a benchmark viewer that connects through
   entanglement-connect (so records count it too), sets the size, asks
   for every picture (a fast LAN viewer), runs a workload in the session
@@ -790,7 +808,7 @@ connections feel quicker. In four parts:
   User's Guide 4.1 and 4.3 say how. Tested on EL10: typing and video go
   as H.264 (video at 1920×1080: 2.2 Mbit/s instead of about 200).
 
-### 10.3 Connection quality — done 2026-12-09 (not released yet)
+### 10.3 Connection quality — done 2026-12-09, released in 0.1.11
 - The agent measures each connection with RFB fences (pseudo-encoding
   -312), which Entanglement's client, noVNC (1.4–1.6) and TigerVNC
   answer: a plain fence once a second gives the round trip (network, SSH
@@ -826,7 +844,7 @@ connections feel quicker. In four parts:
   socket; sshd and entanglement-web hold the TCP ones), and WebSocket
   ping/pong (the fences already measure the whole way).
 
-### 10.4 Slow connections — in progress
+### 10.4 Slow connections — done 2026-12-10, released in 0.1.11 and 0.2.0
 - **Continuous updates — done 2026-12-09:** pseudo-encoding -313 with
   fences; the agent offers them (EndOfContinuousUpdates) to viewers with
   fences, sends pictures as the screen changes once turned on, with a
@@ -896,7 +914,7 @@ connections feel quicker. In four parts:
   6.06 → 2.98 Mbit/s. What is left while typing is content: GNOME on EL10
   draws the document scrolling as about 40 pictures over 3 seconds where
   Fedora's came as a few.
-- **CPU and memory for planning — done 2026-12-10 (not released yet):**
+- **CPU and memory for planning — done 2026-12-10 (0.2.0):**
   each session's CPU and memory from its systemd slice
   (`user-UID.slice`: `cpu.stat`, and `memory.current` without the
   inactive file cache), sampled every 5 seconds by entanglement-session:
@@ -918,7 +936,22 @@ connections feel quicker. In four parts:
   (was 128, and 48 with Less Data). Measured with pink noise: 109 and
   29 kbit/s.
 
-### 10.5 Royalty-free video: VP9, later AV1 — not started
+### 10.5 Royalty-free video: VP9, later AV1 — put off 2026-12-18
+- **Put off:** it would only help servers without an H.264 encoder, which
+  means Enterprise Linux without RPM Fusion. Those get JPEG for moving
+  pictures (10.4).
+- **Measured first** (software encoders on a Ryzen 7 7840HS, 1920×1080, 30
+  pictures a second, 6.2 Mbit/s at most; CPU time for each picture):
+  - Film: VP9 18–21 ms to encode and 4 to decode, x264 20 and 7, OpenH264
+    16 and 6, at about the same size and quality. JPEG takes about 3 ms to
+    encode, but far more data.
+  - Typing and scrolling text: VP9 0.9–1.1 Mbit/s at speed 6 (3–4 at speed
+    8), x264 1.7, OpenH264 0.2.
+- If it is taken up again: `cpu-used=6`, `min-quantizer` about 16 (without
+  it, still pictures keep costing data), and libvpx directly rather than
+  GStreamer's `vp9enc`, which lacks the screen-content tuning that brought
+  the text down to 0.34 Mbit/s. Not measured: decoding in a browser, and
+  EL10's own libvpx.
 - VP9 as an Entanglement picture encoding (an extension, like sound):
   libvpx's encoder and decoder are in every supported system's base
   repositories (`gstreamer1-plugins-good`; checked on EL9, EL10, Fedora),
@@ -933,6 +966,30 @@ connections feel quicker. In four parts:
   (VA-API on Intel Arc and newer AMD, NVENC on newer NVIDIA); too heavy in
   software for many sessions. Browsers decode it (Safari only with AV1
   hardware); the client with dav1d or aom.
+
+## Why no X11 (looked at 2026-12-18)
+- It would fit without an overhaul: an X11 module in the agent beside
+  `gnome.rs` and `kde.rs` (picture, input, clipboard, screen size), a
+  private X server for each user, and support for each desktop. About as
+  much work as Plasma was, and more to test for every release.
+- It is not planned. Enterprise Linux 10 has no X server but Xwayland, and
+  no X11 desktops in its own repositories or EPEL; GNOME's X11 session is
+  gone from Fedora 45. Other tools serve X11 desktops already.
+- X11 programs work: GNOME and Plasma run them through Xwayland.
+
+## Other desktops — later (looked at 2026-12-18)
+- **GNOME Classic:** on every supported system's GNOME, Enterprise Linux 10
+  too (`gnome-classic-session`). GNOME underneath, so mostly a matter of
+  offering it at login; the server starts `gnome-session` without a choice
+  of session now.
+- **Desktops on wlroots** (Xfce or LXQt on labwc, Sway, probably Budgie):
+  lighter than GNOME and Plasma. One agent module for all of them: wlroots
+  runs without a screen and has protocols for capture, pointer and keyboard,
+  clipboard and output sizes. Not tried. Fedora 45 and Debian 13 (which
+  lacks LXQt's Wayland session); Enterprise Linux 10 has wlroots in EPEL,
+  but none of these desktops.
+- COSMIC (Fedora only) and Cinnamon (its Wayland session is young) need
+  modules of their own: look again later.
 
 ## Open issues
 

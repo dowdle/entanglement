@@ -5,7 +5,7 @@
 //! settings.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow};
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use crate::clipboard::{Clipboard, Desktop, MAX_TEXT};
+use crate::clipboard::{self, Clipboard, Desktop, Source, TEXT};
 
 use crate::input::{Axis, Input};
 
@@ -304,22 +304,48 @@ fn apply_scale(dc: &Proxy, width: u32, height: u32, scale: f64, layout: &AtomicB
     Ok(Some((divisor(chosen), true)))
 }
 
-/// Text types offered and taken, best first.
-const TEXT_TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
-
-/// Puts text on GNOME's clipboard: the session says it has text, and Mutter
-/// asks for it (SelectionTransfer) when an application pastes.
+/// Puts a viewer's copies on GNOME's clipboard: the session says what it
+/// has, and Mutter asks for it (SelectionTransfer) when an application pastes.
 struct GnomeClipboard {
     rd: Proxy<'static>,
 }
 
 impl Desktop for GnomeClipboard {
-    fn set_text(&self, _text: &str) {
+    fn set(&self, formats: u8) {
         let mut opts: HashMap<&str, Value> = HashMap::new();
-        opts.insert("mime-types", Value::from(TEXT_TYPES.to_vec()));
+        // (No types: the clipboard is left empty.)
+        if formats != 0 {
+            opts.insert("mime-types", Value::from(clipboard::types(formats)));
+        }
         if let Err(e) = self.rd.call::<_, _, ()>("SetSelection", &(opts,)) {
             eprintln!("clipboard: {e}");
         }
+    }
+}
+
+/// What applications in the session copied. Mutter gives one thing at a
+/// time.
+struct GnomeSelection {
+    rd: Proxy<'static>,
+    reading: Mutex<()>,
+}
+
+impl GnomeSelection {
+    fn read(&self, mime: &str, format: u8) -> Option<Vec<u8>> {
+        let _one = self.reading.lock().unwrap();
+        match self.rd.call::<_, _, zbus::zvariant::OwnedFd>("SelectionRead", &(mime,)) {
+            Ok(fd) => clipboard::read_pipe(fd.into(), format),
+            Err(e) => {
+                eprintln!("clipboard: cannot read the session's {mime}: {e}");
+                None
+            }
+        }
+    }
+}
+
+impl Source for GnomeSelection {
+    fn give(&self, format: u8, to: &mut dyn Write) -> bool {
+        self.read(clipboard::mime(format), format).is_some_and(|d| to.write_all(&d).is_ok())
     }
 }
 
@@ -331,9 +357,10 @@ impl Session {
         rd.call::<_, _, ()>("EnableClipboard", &(opts,))?;
         clip.set_desktop(Box::new(GnomeClipboard { rd: rd.clone() }));
 
-        // Something was copied in the session: read it.
+        // Something was copied in the session: its text is read, the rest
+        // when it is pasted.
         let mut owner = rd.receive_signal("SelectionOwnerChanged")?;
-        let (r, c) = (rd.clone(), clip.clone());
+        let (selection, c) = (Arc::new(GnomeSelection { rd: rd.clone(), reading: Mutex::new(()) }), clip.clone());
         std::thread::Builder::new().name("clipboard-in".into()).spawn(move || {
             for msg in owner.by_ref() {
                 let opts = match msg.body().deserialize::<HashMap<String, OwnedValue>>() {
@@ -351,10 +378,13 @@ impl Session {
                     continue;
                 }
                 let types = get("mime-types").map(string_list).unwrap_or_default();
-                let Some(mime) = TEXT_TYPES.iter().find(|t| types.iter().any(|m| m == *t)) else { continue };
-                match read_selection(&r, mime) {
-                    Ok(text) => c.session_copied(text),
-                    Err(e) => eprintln!("clipboard: cannot read the session's text: {e:#}"),
+                let (mut formats, text) = clipboard::formats(&types);
+                let text = text.and_then(|mime| selection.read(mime, TEXT)).map(|t| String::from_utf8_lossy(&t).into_owned());
+                if text.is_none() {
+                    formats &= !TEXT;
+                }
+                if formats != 0 {
+                    c.session_offers(text, formats, Some(selection.clone()));
                 }
             }
         })?;
@@ -363,10 +393,19 @@ impl Session {
         let mut transfer = rd.receive_signal("SelectionTransfer")?;
         std::thread::Builder::new().name("clipboard-out".into()).spawn(move || {
             for msg in transfer.by_ref() {
-                let Ok((_mime, serial)) = msg.body().deserialize::<(String, u32)>() else { continue };
-                let text = clip.current().1;
-                let ok = text.is_some_and(|t| write_selection(&rd, serial, &t).map_err(|e| eprintln!("clipboard: {e:#}")).is_ok());
-                let _ = rd.call::<_, _, ()>("SelectionWriteDone", &(serial, ok));
+                let Ok((mime, serial)) = msg.body().deserialize::<(String, u32)>() else { continue };
+                // A picture may take a while to come from the viewer.
+                let (rd, clip) = (rd.clone(), clip.clone());
+                std::thread::spawn(move || {
+                    let ok = clipboard::format_of(&mime).is_some_and(|f| match rd.call::<_, _, zbus::zvariant::OwnedFd>("SelectionWrite", &(serial,)) {
+                        Ok(fd) => clip.paste(f, &mut blocking_file(fd)),
+                        Err(e) => {
+                            eprintln!("clipboard: {e}");
+                            false
+                        }
+                    });
+                    let _ = rd.call::<_, _, ()>("SelectionWriteDone", &(serial, ok));
+                });
             }
         })?;
         Ok(())
@@ -396,21 +435,6 @@ fn blocking_file(fd: zbus::zvariant::OwnedFd) -> std::fs::File {
         }
     }
     f
-}
-
-fn read_selection(rd: &Proxy, mime: &str) -> Result<String> {
-    let fd: zbus::zvariant::OwnedFd = rd.call("SelectionRead", &(mime,))?;
-    let mut f = blocking_file(fd);
-    let mut bytes = Vec::new();
-    (&mut f).take(MAX_TEXT as u64).read_to_end(&mut bytes)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-fn write_selection(rd: &Proxy, serial: u32, text: &str) -> Result<()> {
-    let fd: zbus::zvariant::OwnedFd = rd.call("SelectionWrite", &(serial,))?;
-    let mut f = blocking_file(fd);
-    f.write_all(text.as_bytes())?;
-    Ok(())
 }
 
 impl GnomeInput {

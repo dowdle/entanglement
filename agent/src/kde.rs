@@ -39,7 +39,6 @@ use crate::clipboard::{Clipboard, Desktop};
 use crate::input::{Axis, Input};
 
 /// Text types offered and taken, best first.
-const TEXT_TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
 /// Marks the agent's own selection, so it is not read back.
 const OWN_TYPE: &str = "application/x-entanglement";
 

@@ -39,6 +39,8 @@
 //! The clipboard: Extended Clipboard for viewers that list it (the server
 //! sends its capabilities, says when the session copied text, and gives it
 //! when asked; the viewer does the same), the old cut text otherwise.
+//! Entanglement's client gets formatted text and pictures too ("Ent" 7, see
+//! `entanglement_server::clipboard`).
 
 use crate::quality::{ENC_FENCE, FENCE_BLOCKS, FENCE_REQUEST, MSG_FENCE, fence_message};
 use crate::traffic::{Codec, Counted, In, Out, Traffic, peer_pid};
@@ -51,6 +53,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::audio::{self, Sound};
 use crate::clipboard::{self, Clipboard};
+use entanglement_server::clipboard::{self as rich, Peer, Said};
 use crate::files::{self, Shares, ToViewer};
 use crate::frame::{CursorShape, Frame, Frames};
 use crate::input::{Input, VncInput};
@@ -504,6 +507,8 @@ struct Shared {
     encodings_known: bool,
     /// The viewer's Extended Clipboard capabilities (0: none yet).
     clip_caps: u32,
+    /// The viewer has been told it can have every clipboard format.
+    rich_clipboard: bool,
     /// Continuous updates: offered, and turned on by the viewer.
     continuous_offered: bool,
     continuous: bool,
@@ -562,6 +567,7 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame, traffic: &Arc<
         mic_offered: false,
         encodings_known: false,
         clip_caps: 0,
+        rich_clipboard: false,
         continuous_offered: false,
         continuous: false,
     }));
@@ -569,8 +575,17 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame, traffic: &Arc<
     let viewer = VIEWER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let writer = Arc::new(Mutex::new(conn.try_clone()?));
 
+    let peer = {
+        let (writer, traffic) = (writer.clone(), traffic.clone());
+        Arc::new(Peer::new(rich::TO_VIEWER, move |m| {
+            traffic.sent(Out::Clipboard, m.len());
+            writer.lock().unwrap().write_all(m).is_ok()
+        }))
+    };
+
     let extras = {
         let shared = shared.clone();
+        let peer = peer.clone();
         let writer = writer.clone();
         let sound = server.sound.clone();
         let clipboard = server.clipboard.clone();
@@ -578,7 +593,7 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame, traffic: &Arc<
         let traffic = traffic.clone();
         std::thread::Builder::new()
             .name("viewer-extras".into())
-            .spawn(move || send_extras(&pieces, &sound, &clipboard, viewer, &shared, &writer, &traffic))?
+            .spawn(move || send_extras(&pieces, &sound, &clipboard, &peer, viewer, &shared, &writer, &traffic))?
     };
 
     let shares = {
@@ -613,12 +628,16 @@ fn serve_viewer(conn: UnixStream, server: &Server, frame: &Frame, traffic: &Arc<
             viewer,
             viewers: server.viewers.clone(),
             traffic: traffic.clone(),
+            peer: peer.clone(),
+            last_offer: Arc::default(),
         };
         std::thread::Builder::new().name("viewer-in".into()).spawn(move || {
             let mut vnc = VncInput::default();
             let r = read_messages(conn, &shared, &ctx, &mut vnc);
             vnc.release_all(&*ctx.input);
             ctx.shares.stop_all();
+            ctx.peer.close();
+            ctx.clipboard.viewer_gone(ctx.viewer);
             shared.lock().unwrap().gone = true;
             ctx.frames.nudge();
             r
@@ -680,6 +699,36 @@ struct ViewerContext {
     shares: Arc<Shares>,
     viewers: Arc<Viewers>,
     traffic: Arc<Traffic>,
+    peer: Arc<Peer>,
+    /// The viewer's last clipboard offer.
+    last_offer: Arc<std::sync::atomic::AtomicU32>,
+}
+
+/// A clipboard message from a viewer that takes every format.
+fn rich_clipboard(said: Said, ctx: &ViewerContext) {
+    use std::sync::atomic::Ordering;
+    let (peer, clip) = (ctx.peer.clone(), ctx.clipboard.clone());
+    match said {
+        Said::Offer { offer, mut formats } if clip.takes() => {
+            ctx.last_offer.store(offer, Ordering::SeqCst);
+            let (last, viewer) = (ctx.last_offer.clone(), ctx.viewer);
+            std::thread::spawn(move || {
+                // Text straight away: it stays when the viewer goes.
+                let text = (formats & clipboard::TEXT != 0).then(|| peer.fetch_all(offer, clipboard::TEXT)).flatten();
+                let text = text.map(|t| String::from_utf8_lossy(&t).into_owned());
+                if text.is_none() {
+                    formats &= !clipboard::TEXT;
+                }
+                if formats != 0 && last.load(Ordering::SeqCst) == offer {
+                    clip.viewer_offers(viewer, text, formats, Some(Arc::new(rich::Copied::new(peer, offer))));
+                }
+            });
+        }
+        Said::Request { transfer, offer, format } => {
+            std::thread::spawn(move || peer.serve(transfer, |w| clip.give_viewer(offer, format, w)));
+        }
+        _ => {}
+    }
 }
 
 fn read_messages(conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, vnc: &mut VncInput) -> Result<()> {
@@ -723,7 +772,15 @@ fn read_messages(conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, 
                 let before = s.encodings_known.then(|| Level::of(&s.encodings));
                 s.encodings = e.as_chunks::<4>().0.iter().map(|c| i32::from_be_bytes(*c)).collect();
                 s.encodings_known = true;
+                // Said before the first picture, so that the viewer does not
+                // take up the old clipboard messages meanwhile.
+                let hello = !s.rich_clipboard && s.encodings.contains(&rich::ENCODING);
+                s.rich_clipboard |= hello;
                 let level = Level::of(&s.encodings);
+                drop(s);
+                if hello {
+                    ctx.peer.hello();
+                }
                 if before.is_some_and(|b| b != level) || (before.is_none() && level != Level::Auto) {
                     eprintln!("viewer asks for picture quality: {}", level.name());
                 }
@@ -804,6 +861,7 @@ fn read_messages(conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, 
                 class = match op {
                     ENT_MIC_DATA | ENT_MIC_OPUS => In::Microphone,
                     ENT_SHARE | ENT_SHARE_DATA | ENT_UNSHARE => In::Files,
+                    rich::FROM_VIEWER => In::Clipboard,
                     _ => In::Other,
                 };
                 let len = u32::from_be_bytes(b[3..7].try_into().unwrap()) as usize;
@@ -829,6 +887,11 @@ fn read_messages(conn: UnixStream, shared: &Mutex<Shared>, ctx: &ViewerContext, 
                     ENT_SHARE => ctx.shares.start(id, &String::from_utf8_lossy(&data)),
                     ENT_SHARE_DATA => ctx.shares.data(id, &data),
                     ENT_UNSHARE => ctx.shares.stop(id),
+                    rich::FROM_VIEWER => {
+                        if let Some(said) = ctx.peer.received(id, &data) {
+                            rich_clipboard(said, ctx);
+                        }
+                    }
                     ENT_LAYOUT => {
                         // It runs programs: not in the way of input.
                         let (layout, name) = (ctx.layout.clone(), String::from_utf8_lossy(&data).into_owned());
@@ -976,10 +1039,12 @@ fn extended_clipboard(data: &[u8], shared: &Mutex<Shared>, ctx: &ViewerContext) 
 /// Sends what the speakers play while the viewer wants it, asks for the
 /// viewer's microphone while an application records, and tells the viewer
 /// about the clipboard.
+#[allow(clippy::too_many_arguments)]
 fn send_extras(
     pieces: &std::sync::mpsc::Receiver<Arc<[u8]>>,
     sound: &Sound,
     clip: &Clipboard,
+    peer: &Peer,
     viewer: u64,
     shared: &Mutex<Shared>,
     writer: &Mutex<UnixStream>,
@@ -1051,7 +1116,8 @@ fn send_extras(
                 msg.extend_from_slice(&[MSG_ENT, ENT_FILES_OFFER, 0, 0]);
             }
         }
-        if known && ext && !caps_sent {
+        let every_format = shared.lock().unwrap().rich_clipboard;
+        if known && ext && !every_format && !caps_sent {
             msg.extend_from_slice(&clipboard::caps());
             caps_sent = true;
         }
@@ -1059,7 +1125,15 @@ fn send_extras(
         // said what it takes.
         let clip_from = msg.len();
         let (serial, text, origin) = clip.for_viewers();
-        if serial != clip_serial && known && (!ext || viewer_caps != 0) {
+        if every_format {
+            let (serial, formats, origin) = clip.offer_for_viewers();
+            if serial != clip_serial {
+                clip_serial = serial;
+                if formats != 0 && origin != Some(viewer) {
+                    peer.offer(serial as u32, formats);
+                }
+            }
+        } else if serial != clip_serial && known && (!ext || viewer_caps != 0) {
             clip_serial = serial;
             if let Some(t) = text.filter(|_| origin != Some(viewer)) {
                 use clipboard::*;

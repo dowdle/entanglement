@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use entanglement_server::clipboard::{self as every, Peer, Said};
+
 use crate::rfb::{self, Decoders, Framebuffer, ServerMessage};
 
 const ASKPASS_SOCKET: &str = "ENTANGLEMENT_ASKPASS_SOCKET";
@@ -36,8 +38,12 @@ pub enum Event {
     Update,
     /// The remote pointer looks different.
     Cursor(rfb::PointerShape),
-    /// The session copied text.
-    Clipboard(String),
+    /// The session copied something: its text, and what else there is
+    /// (`every::HTML`, `every::PNG`) to fetch with `peer` from `offer`.
+    Clipboard { text: Option<String>, formats: u8, offer: u32, peer: Arc<Peer> },
+    /// The session pastes what this computer copied (`copy`'s number):
+    /// `None` if it is no longer there.
+    ClipboardWanted { copy: u32, format: u8, reply: mpsc::Sender<Option<Vec<u8>>> },
     /// The shared folder is in the session at this path, or could not be
     /// shared (or no longer is), and why.
     Folder(Result<String, String>),
@@ -275,8 +281,14 @@ impl FileState {
 }
 
 /// The clipboard as this connection knows it.
-#[derive(Default)]
 struct ClipState {
+    /// The clipboard messages for every format, with servers that take them.
+    peer: Arc<Peer>,
+    every_format: AtomicBool,
+    /// What this computer copied last: its number and formats.
+    copy: Mutex<(u32, u8)>,
+    /// The session's last offer.
+    last_offer: std::sync::atomic::AtomicU32,
     /// The server's Extended Clipboard capabilities (0: none, or not yet).
     caps: std::sync::atomic::AtomicU32,
     /// The server has no Extended Clipboard: the old cut text is used.
@@ -289,9 +301,71 @@ struct ClipState {
 }
 
 impl ClipState {
+    fn new(out: mpsc::Sender<Vec<u8>>) -> ClipState {
+        ClipState {
+            peer: Arc::new(Peer::new(every::FROM_VIEWER, move |m| out.send(m.to_vec()).is_ok())),
+            every_format: AtomicBool::new(false),
+            copy: Mutex::new((0, 0)),
+            last_offer: Default::default(),
+            caps: Default::default(),
+            plain: AtomicBool::new(false),
+            text: Mutex::new(None),
+            pending: AtomicBool::new(false),
+        }
+    }
+
+    /// The server's word on the clipboard with every format.
+    fn said(self: &Arc<Self>, said: Said, out: &mpsc::Sender<Vec<u8>>, tx: &async_channel::Sender<Event>) {
+        let (clip, peer, tx) = (self.clone(), self.peer.clone(), tx.clone());
+        match said {
+            Said::Hello => {
+                self.every_format.store(true, Ordering::Relaxed);
+                self.announce(out);
+            }
+            Said::Offer { offer, mut formats } => {
+                self.last_offer.store(offer, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    // Text straight away: it stays when the connection ends.
+                    let text = (formats & every::TEXT != 0).then(|| peer.fetch_all(offer, every::TEXT)).flatten();
+                    let text = text.map(|t| String::from_utf8_lossy(&t).into_owned());
+                    if text.is_none() {
+                        formats &= !every::TEXT;
+                    }
+                    if formats != 0 && clip.last_offer.load(Ordering::SeqCst) == offer {
+                        *clip.text.lock().unwrap() = text.clone();
+                        let _ = tx.send_blocking(Event::Clipboard { text, formats, offer, peer });
+                    }
+                });
+            }
+            Said::Request { transfer, offer, format } => {
+                std::thread::spawn(move || {
+                    peer.serve(transfer, |w| {
+                        let data = if clip.copy.lock().unwrap().0 != offer {
+                            None
+                        } else if format == every::TEXT {
+                            clip.text.lock().unwrap().clone().map(String::into_bytes)
+                        } else {
+                            let (reply, answer) = mpsc::channel();
+                            let _ = tx.send_blocking(Event::ClipboardWanted { copy: offer, format, reply });
+                            answer.recv().ok().flatten()
+                        };
+                        data.is_some_and(|d| w.write_all(&d).is_ok())
+                    });
+                });
+            }
+        }
+    }
+
     /// Tells the server the client has text (or gives it).
     fn announce(&self, out: &mpsc::Sender<Vec<u8>>) {
         use crate::clipboard::*;
+        if self.every_format.load(Ordering::Relaxed) {
+            if self.pending.swap(false, Ordering::Relaxed) {
+                let (copy, formats) = *self.copy.lock().unwrap();
+                self.peer.offer(copy, formats);
+            }
+            return;
+        }
         let caps = self.caps.load(Ordering::Relaxed);
         let plain = self.plain.load(Ordering::Relaxed);
         if caps == 0 && !plain {
@@ -424,7 +498,7 @@ impl Connection {
             mic_name: format!("Microphone for {}", target.server),
             ..Default::default()
         });
-        let clip = Arc::new(ClipState::default());
+        let clip = Arc::new(ClipState::new(out.clone()));
         let files = Arc::new(FileState { folder: Mutex::new(folder), read_only: AtomicBool::new(read_only), ..Default::default() });
         {
             let (fb, pending, closing, out, child, resizable, sound, clip, files) = (
@@ -445,6 +519,7 @@ impl Connection {
                 let shared =
                     Shared { out: &out, fb: &fb, pending: &pending, resizable: &resizable, sound: &sound, clip: &clip, files: &files, tx: &tx };
                 let result = reader(stdout, shared, &mut player, &mut ready);
+                clip.peer.close();
                 player.end();
                 files.serving.lock().unwrap().take();
                 sound.recorder.lock().unwrap().stop();
@@ -502,15 +577,24 @@ impl Connection {
         }
     }
 
-    /// The client copied `text`: the session gets it (unless it is what
-    /// the session itself copied last).
-    pub fn copy(&self, text: String) {
+    /// The client copied something, its copy number `copy`: the session
+    /// gets the text (unless it is what the session itself copied last),
+    /// and is told of the other formats.
+    pub fn copy(&self, copy: u32, text: Option<String>, mut formats: u8) {
+        let text = text.filter(|t| t.len() <= crate::clipboard::MAX_TEXT);
+        if text.is_none() {
+            formats &= !every::TEXT;
+        }
+        if formats == 0 || (text.is_none() && self.clip.plain.load(Ordering::Relaxed)) {
+            return;
+        }
         {
             let mut t = self.clip.text.lock().unwrap();
-            if t.as_deref() == Some(text.as_str()) || text.len() > crate::clipboard::MAX_TEXT {
+            if formats == every::TEXT && *t == text {
                 return;
             }
-            *t = Some(text);
+            *t = text;
+            *self.clip.copy.lock().unwrap() = (copy, formats);
         }
         self.clip.pending.store(true, Ordering::Relaxed);
         self.clip.announce(&self.out);
@@ -713,7 +797,7 @@ struct Shared<'a> {
     pending: &'a AtomicBool,
     resizable: &'a AtomicBool,
     sound: &'a SoundState,
-    clip: &'a ClipState,
+    clip: &'a Arc<ClipState>,
     files: &'a FileState,
     tx: &'a async_channel::Sender<Event>,
 }
@@ -722,7 +806,7 @@ struct Shared<'a> {
 fn session_copied(clip: &ClipState, tx: &async_channel::Sender<Event>, text: String) {
     *clip.text.lock().unwrap() = Some(text.clone());
     clip.pending.store(false, Ordering::Relaxed);
-    let _ = tx.send_blocking(Event::Clipboard(text));
+    let _ = tx.send_blocking(Event::Clipboard { text: Some(text), formats: every::TEXT, offer: 0, peer: clip.peer.clone() });
 }
 
 fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate::audio::Player, ready: &mut bool) -> Result<()> {
@@ -745,7 +829,7 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
         match rfb::read_message(&mut r, fb, &mut decoders)? {
             ServerMessage::Update { resized, size_reply, cursor, sound: offered } => {
                 // No Extended Clipboard by the first update: the old way.
-                if clip.caps.load(Ordering::Relaxed) == 0 && !clip.plain.swap(true, Ordering::Relaxed) {
+                if !clip.every_format.load(Ordering::Relaxed) && clip.caps.load(Ordering::Relaxed) == 0 && !clip.plain.swap(true, Ordering::Relaxed) {
                     clip.announce(out);
                 }
                 if offered && !sound.offered.swap(true, Ordering::Relaxed) {
@@ -831,6 +915,11 @@ fn reader(stdout: std::process::ChildStdout, shared: Shared, player: &mut crate:
                         None => eprintln!("the session's clipboard text could not be read"),
                     },
                     _ => {}
+                }
+            }
+            ServerMessage::RichClipboard { kind, data } => {
+                if let Some(said) = clip.peer.received(kind, &data) {
+                    clip.said(said, out, tx);
                 }
             }
             ServerMessage::OpusOffered => sound.opus.store(true, Ordering::Relaxed),

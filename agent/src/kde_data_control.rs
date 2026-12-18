@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Connection, Dispatch, QueueHandle};
 
-use super::{OWN_TYPE, State, TEXT_TYPES};
-use crate::clipboard::{Clipboard, Desktop, MAX_TEXT};
+use super::{OWN_TYPE, State};
+use crate::clipboard::{self, Clipboard, Desktop, Source, TEXT, read_pipe};
 
 impl Dispatch<DcDevice, ()> for State {
     fn event(s: &mut Self, _: &DcDevice, ev: dc_device::Event, _: &(), conn: &Connection, _: &QueueHandle<Self>) {
@@ -27,11 +27,17 @@ impl Dispatch<DcDevice, ()> for State {
                 if crate::trace() {
                     eprintln!("clipboard: the session's selection has {types:?}");
                 }
-                let mime = TEXT_TYPES.iter().find(|t| types.iter().any(|m| m == *t));
-                if let (Some(mime), Some(clip), false) = (mime, &s.clipboard, types.iter().any(|t| t == OWN_TYPE)) {
-                    read_offer(&offer, mime, conn, clip.clone());
+                let offer = Arc::new(KdeOffer { offer: Mutex::new(Some(offer)), conn: conn.clone() });
+                let (formats, text) = clipboard::formats(&types);
+                if let (true, Some(clip), false) = (formats != 0, &s.clipboard, types.iter().any(|t| t == OWN_TYPE)) {
+                    copied(offer.clone(), formats, text, clip.clone());
                 }
-                s.offer = Some(Box::new(move || offer.destroy()));
+                // The protocol wants it gone when the next one comes.
+                s.offer = Some(Box::new(move || {
+                    if let Some(o) = offer.offer.lock().unwrap().take() {
+                        o.destroy();
+                    }
+                }));
             }
             dc_device::Event::PrimarySelection { id: Some(offer) } => offer.destroy(),
             _ => {}
@@ -43,19 +49,44 @@ impl Dispatch<DcDevice, ()> for State {
     ]);
 }
 
-/// Reads the selection's text in a thread of its own (the application
-/// that has it may be slow, or be this agent).
-fn read_offer(offer: &DcOffer, mime: &str, conn: &Connection, clip: Arc<Clipboard>) {
-    use std::io::Read;
-    use std::os::fd::AsFd;
-    let Ok((mut r, w)) = std::io::pipe() else { return };
-    offer.receive(mime.into(), w.as_fd());
-    let _ = conn.flush();
-    drop(w);
+/// What was copied in the session, while it is the selection.
+struct KdeOffer {
+    offer: Mutex<Option<DcOffer>>,
+    conn: Connection,
+}
+
+impl KdeOffer {
+    fn read(&self, mime: &str, format: u8) -> Option<Vec<u8>> {
+        use std::os::fd::AsFd;
+        let (r, w) = std::io::pipe().ok()?;
+        self.offer.lock().unwrap().as_ref()?.receive(mime.into(), w.as_fd());
+        let _ = self.conn.flush();
+        drop(w);
+        read_pipe(r.into(), format)
+    }
+}
+
+impl Source for KdeOffer {
+    fn give(&self, format: u8, to: &mut dyn std::io::Write) -> bool {
+        self.read(clipboard::mime(format), format).is_some_and(|d| to.write_all(&d).is_ok())
+    }
+}
+
+/// Takes the selection's text in a thread of its own (the application
+/// that has it may be slow, or be this agent); the rest when it is pasted.
+fn copied(offer: Arc<KdeOffer>, mut formats: u8, text: Option<&'static str>, clip: Arc<Clipboard>) {
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if (&mut r).take(MAX_TEXT as u64).read_to_end(&mut bytes).is_ok() {
-            clip.session_copied(String::from_utf8_lossy(&bytes).into_owned());
+        let text = text.and_then(|mime| offer.read(mime, TEXT)).map(|t| String::from_utf8_lossy(&t).into_owned());
+        if text.is_none() {
+            formats &= !TEXT;
+        }
+        // The application has closed, or something else was copied
+        // meanwhile: only the text is left.
+        if offer.offer.lock().unwrap().is_none() {
+            formats &= TEXT;
+        }
+        if formats != 0 {
+            clip.session_offers(text, formats, Some(offer.clone()));
         }
     });
 }
@@ -71,15 +102,10 @@ impl Dispatch<DcOffer, Mutex<Vec<String>>> for State {
 impl Dispatch<DcSource, ()> for State {
     fn event(s: &mut Self, source: &DcSource, ev: dc_source::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match ev {
-            // An application pastes the viewer's text.
-            dc_source::Event::Send { fd, .. } => {
-                let text = s.clipboard.as_ref().and_then(|c| c.current().1);
-                std::thread::spawn(move || {
-                    use std::io::Write;
-                    if let Some(t) = text {
-                        let _ = std::fs::File::from(fd).write_all(t.as_bytes());
-                    }
-                });
+            // An application pastes what a viewer copied.
+            dc_source::Event::Send { mime_type, fd } => {
+                let (Some(clip), Some(format)) = (s.clipboard.clone(), clipboard::format_of(&mime_type)) else { return };
+                std::thread::spawn(move || clip.paste(format, &mut std::fs::File::from(fd)));
             }
             dc_source::Event::Cancelled => source.destroy(),
             _ => {}
@@ -87,8 +113,8 @@ impl Dispatch<DcSource, ()> for State {
     }
 }
 
-/// Puts text on Plasma's clipboard: a data source that gives it when an
-/// application pastes.
+/// Puts a viewer's copies on Plasma's clipboard: a data source that gives
+/// them when an application pastes.
 pub(super) struct KdeClipboard {
     conn: Connection,
     manager: DcManager,
@@ -108,12 +134,16 @@ impl Dispatch<DcManager, ()> for State {
 }
 
 impl Desktop for KdeClipboard {
-    fn set_text(&self, _text: &str) {
-        let source = self.manager.create_data_source(&self.qh, ());
-        for t in TEXT_TYPES.iter().chain([&OWN_TYPE]) {
-            source.offer(t.to_string());
+    fn set(&self, formats: u8) {
+        if formats == 0 {
+            self.device.set_selection(None);
+        } else {
+            let source = self.manager.create_data_source(&self.qh, ());
+            for t in clipboard::types(formats).iter().chain([&OWN_TYPE]) {
+                source.offer(t.to_string());
+            }
+            self.device.set_selection(Some(&source));
         }
-        self.device.set_selection(Some(&source));
         if let Err(e) = self.conn.flush() {
             eprintln!("clipboard: {e}");
         }

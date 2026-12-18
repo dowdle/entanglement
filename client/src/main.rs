@@ -11,6 +11,7 @@ mod layout;
 mod connection;
 mod quality;
 mod rfb;
+mod session_content;
 mod settings;
 mod ui;
 

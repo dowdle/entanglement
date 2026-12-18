@@ -229,7 +229,7 @@ pub fn setup(width: usize, height: usize) -> Vec<u8> {
 /// SetEncodings: what the client takes, and the picture quality (sent
 /// again when that changes).
 pub fn set_encodings() -> Vec<u8> {
-    let mut encodings = vec![ENC_TIGHT, ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_OPUS, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES, ENC_ENT_LAYOUT, ENC_ENT_SCALE, ENC_FENCE, ENC_CONTINUOUS, ENC_ENT_QUALITY];
+    let mut encodings = vec![ENC_TIGHT, ENC_ZRLE, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_CURSOR_ALPHA, ENC_QEMU_AUDIO, ENC_ENT_OPUS, ENC_ENT_MICROPHONE, ENC_EXT_CLIPBOARD, ENC_ENT_FILES, ENC_ENT_LAYOUT, ENC_ENT_SCALE, ENC_FENCE, ENC_CONTINUOUS, ENC_ENT_QUALITY, entanglement_server::clipboard::ENCODING];
     encodings.push(ENC_QUALITY_0 + PICTURE_LEVEL.load(std::sync::atomic::Ordering::Relaxed));
     // Moving pictures as H.264, if this computer decodes it.
     if crate::h264::decoder().is_some() {
@@ -404,6 +404,9 @@ pub enum ServerMessage {
     CutText(Vec<u8>),
     /// An Extended Clipboard message: its flags and what follows them.
     Clipboard { flags: u32, payload: Vec<u8> },
+    /// The clipboard with every format (`entanglement_server::clipboard`):
+    /// the message's kind and data.
+    RichClipboard { kind: u8, data: Vec<u8> },
     /// A fence: flags and payload.
     Fence { flags: u32, payload: Vec<u8> },
     /// EndOfContinuousUpdates: the server offers them (or has stopped).
@@ -565,6 +568,13 @@ pub fn read_message(r: &mut impl Read, fb: &Mutex<Framebuffer>, dec: &mut Decode
                     } else {
                         Ok(ServerMessage::FileStatus { id: b[1], mounted: b[2] == 1, text: String::from_utf8_lossy(&data).into_owned() })
                     }
+                }
+                entanglement_server::clipboard::TO_VIEWER => {
+                    let len = read_u32(r)? as usize;
+                    if len > 1 << 20 {
+                        bail!("the server sent a clipboard message too large");
+                    }
+                    Ok(ServerMessage::RichClipboard { kind: b[1], data: read_vec(r, len)? })
                 }
                 op => bail!("the server sent an unknown Entanglement message ({op})"),
             }

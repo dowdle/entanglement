@@ -11,6 +11,7 @@ opus = "0.3"
 gstreamer = "0.24"
 gstreamer-app = "0.24"
 anyhow = "1"
+entanglement-server = { path = "../server" }
 flate2 = "1"
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 pipewire = { version = "0.10", features = ["v0_3_49"] }

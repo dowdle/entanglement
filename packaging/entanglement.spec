@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.2.1
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -211,6 +211,11 @@ fi
 %endif
 
 %changelog
+* Fri Dec 18 2026 Entanglement developers - 0.9.0-1
+- Copy and paste of formatted text and pictures between the session and
+  the client (other viewers and the web page: text, as before).
+- The User's Guide has the release notes and the roadmap.
+
 * Mon Dec 14 2026 Entanglement developers - 0.2.1-1
 - entanglement-web answers /about.json (name and version, no login), so
   tools such as VMpire can recognize it.

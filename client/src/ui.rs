@@ -13,7 +13,9 @@ use gtk::glib::translate::IntoGlib;
 use gtk::{gdk, gio, glib};
 
 use crate::connection::{Check, Connection, Event, Target};
+use crate::session_content::SessionContent;
 use crate::settings::Settings;
+use entanglement_server::clipboard as every;
 
 /// (name given to entanglement-connect, name shown)
 const DESKTOPS: [(&str, &str); 3] = [("", "Server's default"), ("gnome", "GNOME"), ("plasma", "KDE Plasma")];
@@ -127,6 +129,10 @@ pub struct Ui {
     read_only: Cell<bool>,
     /// Copy and paste between the session and this computer.
     clipboard: Cell<bool>,
+    /// Which copy this computer's clipboard has (goes up with each), and
+    /// the last one this connection was told of.
+    copy: Cell<u32>,
+    copy_sent: Cell<u32>,
     /// The server refused to resize this session for good: stop asking.
     resize_refused: Cell<bool>,
     /// The server takes the keyboard layout; the one it was sent last.
@@ -199,6 +205,8 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
         resize_refused: Cell::new(false),
         read_only: Cell::new(settings.read_only),
         clipboard: Cell::new(settings.clipboard),
+        copy: Cell::new(1),
+        copy_sent: Cell::new(0),
         layout_offered: Cell::new(false),
         scale: Cell::new(0),
         scale_offered: Cell::new(false),
@@ -220,7 +228,10 @@ pub fn start(app: &adw::Application, server: Option<String>, menu_key: Option<St
     // when it becomes active again).
     if let Some(display) = gdk::Display::default() {
         let u = ui.clone();
-        display.clipboard().connect_changed(move |_| u.send_clipboard());
+        display.clipboard().connect_changed(move |_| {
+            u.copy.set(u.copy.get().wrapping_add(1));
+            u.send_clipboard();
+        });
     }
     let u = ui.clone();
     ui.login.button.connect_clicked(move |_| u.connect_clicked());
@@ -710,12 +721,32 @@ impl Ui {
                     v.refresh(c);
                 }
             }
-            Event::Clipboard(text) => {
+            Event::Clipboard { text, formats, offer, peer } => {
                 if !self.clipboard.get() {
                     return;
                 }
                 if let Some(v) = &*self.viewer.borrow() {
-                    v.window.clipboard().set_text(&text);
+                    let cb = v.window.clipboard();
+                    match text {
+                        Some(t) if formats == every::TEXT => cb.set_text(&t),
+                        text => {
+                            if let Err(e) = cb.set_content(Some(&SessionContent::new(peer, offer, formats, text))) {
+                                eprintln!("clipboard: {e}");
+                            }
+                        }
+                    }
+                }
+            }
+            Event::ClipboardWanted { copy, format, reply } => {
+                // Only what the session was told of: not what was copied
+                // since, in another application.
+                let cb = self.viewer.borrow().as_ref().map(|v| v.window.clipboard());
+                if let Some(cb) = cb.filter(|cb| self.clipboard.get() && copy == self.copy.get() && !cb.is_local()) {
+                    let ui = self.clone();
+                    glib::spawn_future_local(async move {
+                        let data = crate::session_content::read(&cb, format).await;
+                        let _ = reply.send(data.filter(|_| copy == ui.copy.get()));
+                    });
                 }
             }
             Event::Cursor(c) => {
@@ -852,8 +883,8 @@ impl Ui {
         self.login.window.present();
     }
 
-    /// Sends the client's clipboard text to the session if the viewer is
-    /// the active window.
+    /// Sends the client's clipboard to the session if the viewer is the
+    /// active window: its text, and word of the other formats there are.
     fn send_clipboard(&self) {
         let Some(window) = self.viewer.borrow().as_ref().map(|v| v.window.clone()) else { return };
         let Some(conn) = self.conn.borrow().clone() else { return };
@@ -862,15 +893,33 @@ impl Ui {
         if !window.is_active() || cb.is_local() || !self.clipboard.get() {
             return;
         }
+        let copy = self.copy.get();
+        let formats = crate::session_content::formats(&cb);
+        if self.copy_sent.replace(copy) == copy || formats == 0 {
+            return;
+        }
+        if formats & every::TEXT == 0 {
+            return conn.copy(copy, None, formats);
+        }
         cb.read_text_async(gio::Cancellable::NONE, move |r| {
-            if let Ok(Some(text)) = r {
-                conn.copy(text.to_string());
-            }
+            conn.copy(copy, r.ok().flatten().map(|t| t.to_string()), formats);
         });
     }
 
+    /// The connection is over: of what the session copied, this computer's
+    /// clipboard keeps the text and what has been fetched.
+    fn keep_copied(&self, cb: &gdk::Clipboard) {
+        if let Some(c) = cb.content().and_downcast::<SessionContent>() {
+            let _ = cb.set_content(c.kept().as_ref());
+        }
+    }
+
     fn close_viewer(&self, destroy: bool) {
-        if let Some(v) = self.viewer.borrow_mut().take() {
+        // (Taken first: changing the clipboard below looks for the viewer.)
+        let viewer = self.viewer.borrow_mut().take();
+        if let Some(v) = viewer {
+            self.copy_sent.set(0);
+            self.keep_copied(&v.window.clipboard());
             v.popover.unparent();
             if destroy {
                 v.window.destroy();

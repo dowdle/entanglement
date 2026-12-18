@@ -7,12 +7,13 @@ up the same session later from anywhere.
 
 Inspired by how ThinLinc works, but Wayland-native and fully open source.
 
-**Status: early (0.2.1), being tested.** Log in over SSH with the Linux
+**Status: 0.9.0, in regular use; feedback before 1.0 is welcome.** Log in over SSH with the Linux
 client, any VNC viewer or a web browser, get your own headless GNOME or KDE
 Plasma session, disconnect, come back to it later. Sound and microphone,
-copy and paste, a shared folder and H.264 for moving pictures work; RPM
-(Fedora) and .deb (Debian) packages are built. Tested in virtual machines
-so far. See [ROADMAP.md](ROADMAP.md).
+copy and paste (text, formatted text and pictures), a shared folder and
+H.264 for moving pictures work. There are packages for Fedora, Enterprise
+Linux 9 and 10 (RPM) and Debian (.deb). What comes next is in
+[ROADMAP.md](ROADMAP.md).
 
 **Using it:** the [User's Guide](docs/USERS-GUIDE.md) (also as a
 [PDF](docs/Entanglement-Users-Guide.pdf)) covers installing, firewalls,
@@ -238,7 +239,8 @@ client computer. The client needs `bwrap` (`bubblewrap`) and
 Debian/Ubuntu); the server needs `sshfs` (`fuse-sshfs` on Fedora, `sshfs`
 on Debian/Ubuntu).
 
-Text copied on either side can be pasted on the other; **Share Clipboard**
+Text, formatted text and pictures copied on either side can be pasted on
+the other; **Share Clipboard**
 in the menu turns that off (and on again). On a HiDPI screen the session
 has the screen's pixels, and the remote pointer is shown at its size in
 the session (smaller too when the picture is scaled down to fit).
