@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.9.4
+Version:        0.9.5
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -211,6 +211,11 @@ fi
 %endif
 
 %changelog
+* Sat Dec 19 2026 Entanglement developers - 0.9.5-1
+- Use the H.264 encoders of AMD graphics (the trial picture was too small for
+  them), and another encoder for screens too big for the hardware's.
+- Find encoders whose graphics driver was installed later.
+
 * Sat Dec 19 2026 Entanglement developers - 0.9.4-1
 - Ubuntu: GNOME sessions are Ubuntu's own (its dock, theme and settings).
 - The microphone is always the session's default source.

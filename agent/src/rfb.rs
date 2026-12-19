@@ -1338,7 +1338,7 @@ fn send_updates(writer: &Mutex<UnixStream>, shared: &Mutex<Shared>, server: &Ser
             None => changed_areas(sent.as_ref().unwrap(), &frame),
         };
         // Lossy pictures for movement: H.264, or else JPEG (Tight).
-        let use_h264 = h264 && !video.failed && crate::h264::encoder().is_some();
+        let use_h264 = h264 && !video.failed && crate::h264::encoder(frame.width & !1, frame.height & !1).is_some();
         let use_jpeg = !use_h264 && tight && !video.jpeg_failed;
         if request.incremental && !new_size && !rects.is_empty() && !(still && !video.on) {
             let changed: usize = rects.iter().map(|r| r.2 * r.3).sum();

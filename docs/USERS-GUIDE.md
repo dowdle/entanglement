@@ -2,7 +2,7 @@
 
 # Entanglement User's Guide
 
-Version 0.9.4 · December 2026
+Version 0.9.5 · December 2026
 
 Entanglement is free software, licensed under the GNU General Public
 License, version 3 or later. Source code and packages:
@@ -143,26 +143,26 @@ There are three packages:
 **On Fedora:**
 
 ```
-sudo dnf install ./entanglement-server-0.9.4-1.fc45.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.5-1.fc45.x86_64.rpm
 ```
 
 **On Enterprise Linux 10** (RHEL 10, AlmaLinux, Rocky Linux):
 
 ```
-sudo dnf install ./entanglement-server-0.9.4-1.el10.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.5-1.el10.x86_64.rpm
 ```
 
 **On Enterprise Linux 9** (GNOME only: its KDE Plasma 5 cannot be
 shared):
 
 ```
-sudo dnf install ./entanglement-server-0.9.4-1.el9.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.5-1.el9.x86_64.rpm
 ```
 
 **On Debian and Ubuntu** (the same packages):
 
 ```
-sudo apt install ./entanglement-server_0.9.4-1_amd64.deb
+sudo apt install ./entanglement-server_0.9.5-1_amd64.deb
 ```
 
 On Enterprise Linux, **web access** (noVNC) and **KDE Plasma** come from
@@ -191,6 +191,22 @@ If the server was installed before, add x264 afterwards with
 use it). `entanglement-connect --server-info` shows `h264 = yes` when the
 server has an encoder.
 
+**Video on the graphics chip (optional).** If the server's graphics can
+encode H.264, sessions use that by themselves and leave the processors
+free. Fedora's driver for AMD graphics leaves H.264 out; RPM Fusion (Free)
+has the full one:
+
+```
+sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+sudo dnf install mesa-va-drivers-freeworld
+```
+
+Sessions started afterwards use it: log out of those that are running. To
+see which encoder a session took, look for the newest `H.264:` line in
+`sudo journalctl -t entanglement-session` (`vah264enc` or `vah264lpenc` is
+the graphics chip through VA-API, `nvh264enc` NVIDIA's; `x264enc` and
+`openh264enc` are the processors).
+
 The package manager also installs what Entanglement needs, such as
 PipeWire, and suggests the rest (sshfs for shared folders, video
 encoders).
@@ -216,10 +232,10 @@ starting screen size, the session limit, and more. See
 On the server, after the server package:
 
 ```
-sudo dnf install ./entanglement-web-0.9.4-1.fc45.x86_64.rpm     # Fedora
-sudo dnf install ./entanglement-web-0.9.4-1.el10.x86_64.rpm     # EL 10
-sudo dnf install ./entanglement-web-0.9.4-1.el9.x86_64.rpm      # EL 9
-sudo apt install ./entanglement-web_0.9.4-1_amd64.deb           # Debian, Ubuntu
+sudo dnf install ./entanglement-web-0.9.5-1.fc45.x86_64.rpm     # Fedora
+sudo dnf install ./entanglement-web-0.9.5-1.el10.x86_64.rpm     # EL 10
+sudo dnf install ./entanglement-web-0.9.5-1.el9.x86_64.rpm      # EL 9
+sudo apt install ./entanglement-web_0.9.5-1_amd64.deb           # Debian, Ubuntu
 ```
 
 (On Enterprise Linux, with EPEL on: section 4.1.)
@@ -266,9 +282,9 @@ within 15 minutes, logins from that address are refused for a while.
 On each person's computer:
 
 ```
-sudo dnf install ./entanglement-client-0.9.4-1.fc45.x86_64.rpm   # Fedora
-sudo dnf install ./entanglement-client-0.9.4-1.el10.x86_64.rpm   # EL 10
-sudo apt install ./entanglement-client_0.9.4-1_amd64.deb         # Debian, Ubuntu
+sudo dnf install ./entanglement-client-0.9.5-1.fc45.x86_64.rpm   # Fedora
+sudo dnf install ./entanglement-client-0.9.5-1.el10.x86_64.rpm   # EL 10
+sudo apt install ./entanglement-client_0.9.5-1_amd64.deb         # Debian, Ubuntu
 ```
 
 There is no client for Enterprise Linux 9 (its GTK and libadwaita are
@@ -1099,7 +1115,8 @@ Of that, encoding what is sent to the viewer takes (per picture, at
 | Opus (sound) | | about 0.02 processors while something plays |
 
 A hardware H.264 encoder (VA-API, 4.1) takes most of the H.264 work off
-the processors. Applications themselves (decoding the video, drawing web
+the processors: on an AMD Radeon 780M, about 2 ms of CPU per picture at
+1600×880 (the chip itself takes about 10 ms). Applications themselves (decoding the video, drawing web
 pages) take the rest. **An example:** 25 people, most doing office work,
 a few watching videos: plan about 8 processors (5 busy people at 1–2
 each, the rest near idle) and 25–35 GB of memory, plus the system's own.
@@ -1282,7 +1299,18 @@ are at <https://github.com/dowdle/entanglement/releases>. Sessions that are
 running during an upgrade keep the old version until they end. How to
 install or upgrade is in [chapter 4](#4-installing).
 
-### 0.9.4 (December 2026)
+### 0.9.5 (December 2026)
+
+- **Video is encoded on AMD graphics chips.** Entanglement passed over their
+  H.264 encoders and used the processors instead. On Fedora this needs a
+  driver from RPM Fusion: see "Video on the graphics chip" in
+  [chapter 4](#4-installing).
+- **Very large screens keep H.264.** A screen too big for the graphics
+  chip's encoder (over 4096 pixels wide or high on AMD) is now encoded by the
+  processors.
+- **A graphics driver installed later is noticed** by the next session.
+
+### 0.9.4 (December 18, 2026)
 
 - **Ubuntu 26.04 LTS** is supported, with the packages for Debian 13.
 - **On Ubuntu, GNOME looks as it does when you log in at the computer:**
@@ -1923,7 +1951,15 @@ Yes, on both desktops: see [spikes/README.md](../spikes/README.md).
             if it cannot. Size, x264 at the same quality: +9 % for a recorded
             desktop, +12 to 22 % for test patterns. The page decodes a small
             sample first, and gives up on H.264 when a picture takes over 2 s.
-            Test: `vm/webvideo.py`. Hardware encoders are not tested with this.
+            Test: `vm/webvideo.py`.
+        - Hardware encoder tested 2026-12-19 (0.9.5) on a Radeon 780M (Fedora
+            45, Plasma, `vah264enc` from RPM Fusion's `mesa-va-drivers-freeworld`),
+            in the web page: Constrained Baseline, about 10 ms a picture on the
+            chip and 2 ms of CPU at 1600×880. It was never used before: the trial
+            picture was 64×64, and this encoder takes 128×128 to 4096×4096. Now
+            the trial is 256×256, the encoder is chosen by the screen's size, and
+            the agent makes its own GStreamer plugin list at each start (the
+            user's does not notice a new driver). Not tested: Intel and NVIDIA.
         - noVNC knows (issue 2111, proposed fix 2119): tested with our
             recording, and the result posted there (2026-12-18).
     - Debian test VM (`entanglement-deb`, Debian 13, GNOME 48, Plasma 6.3)

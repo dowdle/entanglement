@@ -487,7 +487,15 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
       if it cannot. Size, x264 at the same quality: +9 % for a recorded
       desktop, +12 to 22 % for test patterns. The page decodes a small
       sample first, and gives up on H.264 when a picture takes over 2 s.
-      Test: `vm/webvideo.py`. Hardware encoders are not tested with this.
+      Test: `vm/webvideo.py`.
+    - Hardware encoder tested 2026-12-19 (0.9.5) on a Radeon 780M (Fedora
+      45, Plasma, `vah264enc` from RPM Fusion's `mesa-va-drivers-freeworld`),
+      in the web page: Constrained Baseline, about 10 ms a picture on the
+      chip and 2 ms of CPU at 1600×880. It was never used before: the trial
+      picture was 64×64, and this encoder takes 128×128 to 4096×4096. Now
+      the trial is 256×256, the encoder is chosen by the screen's size, and
+      the agent makes its own GStreamer plugin list at each start (the
+      user's does not notice a new driver). Not tested: Intel and NVIDIA.
     - noVNC knows (issue 2111, proposed fix 2119): tested with our
       recording, and the result posted there (2026-12-18).
   - Debian test VM (`entanglement-deb`, Debian 13, GNOME 48, Plasma 6.3)

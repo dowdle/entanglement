@@ -7,7 +7,7 @@ up the same session later from anywhere.
 
 Inspired by how ThinLinc works, but Wayland-native and fully open source.
 
-**Status: 0.9.4, in regular use; feedback before 1.0 is welcome.** Log in over SSH with the Linux
+**Status: 0.9.5, in regular use; feedback before 1.0 is welcome.** Log in over SSH with the Linux
 client, any VNC viewer or a web browser, get your own headless GNOME or KDE
 Plasma session, disconnect, come back to it later. Sound and microphone,
 copy and paste (text, formatted text and pictures), a shared folder and
@@ -16,7 +16,7 @@ Linux 9 and 10 (RPM), and Debian and Ubuntu (.deb). What comes next is in
 [ROADMAP.md](ROADMAP.md).
 
 **Using it:** the [User's Guide](docs/USERS-GUIDE.md) (also as a
-[PDF](docs/Entanglement-Users-Guide-0.9.4.pdf)) covers installing, firewalls,
+[PDF](docs/Entanglement-Users-Guide-0.9.5.pdf)) covers installing, firewalls,
 the client, the web access and administration.
 
 ## Goals
@@ -131,6 +131,10 @@ measured 50 to 100 times as much for video). [RPM Fusion](https://rpmfusion.org)
 (`gstreamer1-plugins-ugly`), and on an EL10 client computer
 `sudo dnf install --allowerasing ffmpeg-libs gstreamer1-plugin-libav`
 gives the client an H.264 decoder.
+
+Fedora's graphics driver for AMD leaves out H.264: RPM Fusion (Free) has
+the full one, `mesa-va-drivers-freeworld`. With it the server encodes video
+on the graphics chip instead of the processors.
 
 Enterprise Linux 10 gets all three packages. Enterprise Linux 9 gets only
 the server and web access: the client needs GTK 4.16 and libadwaita 1.5

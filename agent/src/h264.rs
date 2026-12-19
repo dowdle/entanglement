@@ -36,40 +36,97 @@ const ENCODERS: [(&str, &str); 6] = [
 /// this one, at once. It takes about a tenth more data for a desktop.
 const BASELINE: &str = ",profile=constrained-baseline";
 
-/// The encoder this computer has (None: no H.264), found once: its name,
-/// the raw format it takes, whether it holds each picture back until the
-/// next one comes (see `Encoder::nudge`), and whether it makes `BASELINE`.
-pub fn encoder() -> Option<(&'static str, &'static str, bool, bool)> {
-    static FOUND: OnceLock<Option<(&str, &str, bool, bool)>> = OnceLock::new();
-    *FOUND.get_or_init(|| {
-        if let Err(e) = gst::init() {
-            eprintln!("H.264: GStreamer does not work: {e}");
-            return None;
-        }
-        // Each is tried for real: a hardware encoder may be installed
-        // without hardware that can do it.
-        for (name, format) in ENCODERS {
-            if gst::ElementFactory::find(name).is_none() {
-                continue;
+/// An encoder that works here.
+#[derive(Clone, Copy)]
+pub struct Kind {
+    name: &'static str,
+    /// The raw format it takes.
+    format: &'static str,
+    /// Whether it holds each picture back until the next one comes (see
+    /// `Encoder::nudge`).
+    nudge: bool,
+    /// Whether it makes `BASELINE`.
+    baseline: bool,
+}
+
+/// Gives GStreamer a plugin list of the session's own, made anew. The
+/// user's (~/.cache/gstreamer-1.0) is renewed only when a plugin's file
+/// changes, so a graphics driver installed later, and the encoders it
+/// brings, would stay unknown. Making it takes about half a second.
+///
+/// # Safety
+/// Call it before the program starts any thread: it sets a variable of the
+/// environment.
+pub unsafe fn own_plugin_list(path: &std::path::Path) {
+    if std::env::var_os("GST_REGISTRY").is_some() {
+        return;
+    }
+    let _ = std::fs::remove_file(path);
+    // SAFETY: the caller's promise: no other thread reads the environment.
+    unsafe { std::env::set_var("GST_REGISTRY", path) };
+}
+
+/// Whether GStreamer works, and starts it.
+fn gstreamer() -> bool {
+    static WORKS: OnceLock<bool> = OnceLock::new();
+    *WORKS.get_or_init(|| gst::init().inspect_err(|e| eprintln!("H.264: GStreamer does not work: {e}")).is_ok())
+}
+
+/// Whether the encoder is installed and takes pictures of this size:
+/// hardware has limits (AMD's: 128×128 to 4096×4096).
+fn takes(name: &str, format: &str, width: usize, height: usize) -> bool {
+    let Some(factory) = gst::ElementFactory::find(name) else { return false };
+    let caps = gst::Caps::builder("video/x-raw")
+        .field("format", format)
+        .field("width", width as i32)
+        .field("height", height as i32)
+        .build();
+    factory.can_sink_any_caps(&caps)
+}
+
+/// Tries an encoder for real: a hardware encoder may be installed without
+/// hardware that can do it. The trial picture is 256×256, which hardware
+/// takes too.
+fn try_out(name: &'static str, format: &'static str) -> Option<Kind> {
+    for baseline in [true, false] {
+        match Encoder::start(name, format, 256, 256, false, baseline, 1.0).and_then(|mut e| e.probe()) {
+            Ok(nudge) => {
+                eprintln!(
+                    "H.264: {name}{}{}",
+                    if baseline { "" } else { " (not Constrained Baseline)" },
+                    if nudge { " (one picture behind: nudged)" } else { "" }
+                );
+                return Some(Kind { name, format, nudge, baseline });
             }
-            for baseline in [true, false] {
-                match Encoder::start(name, format, 64, 64, false, baseline, 1.0).and_then(|mut e| e.probe()) {
-                    Ok(nudge) => {
-                        eprintln!(
-                            "H.264: {name}{}{}",
-                            if baseline { "" } else { " (not Constrained Baseline)" },
-                            if nudge { " (one picture behind: nudged)" } else { "" }
-                        );
-                        return Some((name, format, nudge, baseline));
-                    }
-                    Err(e) if !baseline => eprintln!("H.264: {name} does not work: {e:#}"),
-                    Err(_) => {}
-                }
-            }
+            Err(e) if !baseline => eprintln!("H.264: {name} does not work: {e:#}"),
+            Err(_) => {}
         }
-        eprintln!("H.264: no encoder (install x264 or OpenH264 for GStreamer); moving pictures go as ZRLE");
-        None
-    })
+    }
+    None
+}
+
+/// The best encoder this computer has for a screen of this size (None: no
+/// H.264). Each is tried once, when it is first needed.
+pub fn encoder(width: usize, height: usize) -> Option<Kind> {
+    static TRIED: [OnceLock<Option<Kind>>; ENCODERS.len()] = [const { OnceLock::new() }; ENCODERS.len()];
+    static NONE: std::sync::Once = std::sync::Once::new();
+    if !gstreamer() {
+        return None;
+    }
+    let found = ENCODERS
+        .iter()
+        .zip(&TRIED)
+        .filter(|((name, format), _)| takes(name, format, width, height))
+        .find_map(|((name, format), tried)| *tried.get_or_init(|| try_out(name, format)));
+    if found.is_none() {
+        NONE.call_once(|| {
+            eprintln!(
+                "H.264: no encoder for {width}×{height} (install x264 or OpenH264 for GStreamer); \
+                 moving pictures go as JPEG or ZRLE"
+            )
+        });
+    }
+    found
 }
 
 /// Bits per second for a screen of this size: about 3 bits a pixel each
@@ -129,7 +186,7 @@ impl Encoder {
     /// `share`: the bit rate as a share of the usual.
     /// Its CPU time is added to `traffic`'s.
     pub fn new(width: usize, height: usize, share: f64, traffic: Option<Arc<Traffic>>) -> Result<Encoder> {
-        let (name, format, nudge, baseline) = encoder().context("no H.264 encoder")?;
+        let Kind { name, format, nudge, baseline } = encoder(width, height).context("no H.264 encoder")?;
         let mut e = Encoder::start(name, format, width, height, nudge, baseline, share)?;
         e.traffic = traffic;
         Ok(e)
@@ -319,12 +376,12 @@ mod tests {
 
     #[test]
     fn encodes_when_there_is_an_encoder() {
-        if encoder().is_none() {
+        let Some(kind) = encoder(192, 128) else {
             return;
-        }
+        };
         let traffic = Arc::new(Traffic::new(std::path::Path::new("/nonexistent"), None));
-        let mut e = Encoder::new(128, 96, 1.0, Some(traffic.clone())).unwrap();
-        let aus = e.encode(&Frame::blank(130, 97), 128, 96).unwrap();
+        let mut e = Encoder::new(192, 128, 1.0, Some(traffic.clone())).unwrap();
+        let aus = e.encode(&Frame::blank(194, 129), 192, 128).unwrap();
         assert_eq!(aus.len(), 1);
         let au = &aus[0];
         // Annex B, with the parameter sets (SPS, NAL type 7) and a key
@@ -333,18 +390,30 @@ mod tests {
         let types: Vec<u8> = au.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 0x1f).collect();
         assert!(types.contains(&7) && types.contains(&5), "{types:?}");
         // The profile (after the SPS's type): Constrained Baseline.
-        if encoder().unwrap().3 {
+        if kind.baseline {
             let sps = au.windows(4).position(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 7).unwrap() + 4;
             assert_eq!((au[sps], au[sps + 1] & 0x40), (66, 0x40));
         }
-        assert!(e.encode(&Frame::blank(130, 97), 130, 97).is_err());
+        assert!(e.encode(&Frame::blank(194, 129), 194, 129).is_err());
         // Later pictures: one, or with nudging the last one's copy too.
-        let aus = e.encode(&Frame::blank(130, 97), 128, 96).unwrap();
+        let aus = e.encode(&Frame::blank(194, 129), 192, 128).unwrap();
         assert_eq!(aus.len(), if e.nudge { 2 } else { 1 });
         // Its threads are found by their name, for the CPU time.
         e.count_cpu();
         assert!(!e.seen.is_empty());
         drop(e);
         assert!(traffic.text(false).lines().any(|l| l.starts_with("cpu_h264_ms = ")));
+    }
+
+    /// A screen too big for the hardware's encoder gets one that takes it.
+    #[test]
+    fn big_screens() {
+        assert!(!gstreamer() || !takes("no such encoder", "I420", 640, 480));
+        for (w, h) in [(1920, 1080), (5120, 1440)] {
+            let Some(kind) = encoder(w, h) else { continue };
+            assert!(takes(kind.name, kind.format, w, h));
+            let mut e = Encoder::new(w, h, 1.0, None).unwrap();
+            assert!(!e.encode(&Frame::blank(w, h), w, h).unwrap()[0].is_empty(), "{} at {w}×{h}", kind.name);
+        }
     }
 }

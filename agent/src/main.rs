@@ -117,6 +117,8 @@ fn main() {
 
 fn run() -> Result<()> {
     let o = options()?;
+    // SAFETY: no thread has been started yet.
+    unsafe { h264::own_plugin_list(&o.socket.with_file_name("gstreamer-plugins.bin")) };
     let current = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let is = |name: &str| current.split(':').any(|d| d.eq_ignore_ascii_case(name));
     let frames = Arc::new(frame::Frames::default());
@@ -166,6 +168,9 @@ fn run() -> Result<()> {
 
     let listener = listen(&o.socket)?;
     eprintln!("listening on {}", o.socket.display());
+    // Finds the H.264 encoder now (up to a second or two), not when the
+    // first viewer needs it.
+    std::thread::spawn(move || h264::encoder(size.0 & !1, size.1 & !1));
     let user = std::env::var("USER").unwrap_or_default();
     let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
     let server = Arc::new(rfb::Server {
