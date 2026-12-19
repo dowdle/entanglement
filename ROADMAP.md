@@ -528,7 +528,12 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
       its name (the dock's icon), so the one without the sharing button is
       made from the installed one at each start, in
       `/run/entanglement/share`, which only these sessions look in.
-    - Not tested: sound, GNOME's screen lock, older Ubuntu releases.
+    - Sound, the microphone and GNOME's screen lock (with gdm running) work.
+      Found there, but true everywhere: WirePlumber also takes speakers for
+      a source, and ours had the microphone's priority, so the default
+      source was the speakers in 2 of 3 sessions. The microphone now has
+      the higher one: right in 5 of 5.
+    - Not tested: older Ubuntu releases.
   - Enterprise Linux 10 packages (RHEL 10, AlmaLinux, Rocky Linux,
     CentOS Stream 10), done 2026-12-06: the Fedora spec builds unchanged
     in an AlmaLinux 10 container (`el10build` in the Fedora VM, EPEL and

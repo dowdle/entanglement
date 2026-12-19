@@ -213,6 +213,7 @@ fi
 %changelog
 * Sat Dec 19 2026 Entanglement developers - 0.9.4-1
 - Ubuntu: GNOME sessions are Ubuntu's own (its dock, theme and settings).
+- The microphone is always the session's default source.
 
 * Fri Dec 18 2026 Entanglement developers - 0.9.3-1
 - Send H.264 as Constrained Baseline where the encoder can: Chrome shows its

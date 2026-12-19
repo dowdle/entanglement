@@ -180,7 +180,10 @@ fn run(sound: Arc<Sound>) -> Result<()> {
             *pw::keys::MEDIA_CLASS => "Audio/Source",
             *pw::keys::NODE_NAME => "entanglement-microphone",
             *pw::keys::NODE_DESCRIPTION => "Entanglement (the client's microphone)",
-            "priority.session" => "2000",
+            // Above the speakers': WirePlumber also takes them (what they
+            // play) for a source, and at the same priority the default one
+            // was whichever came first.
+            "priority.session" => "2100",
         },
     )?;
     let ml = mainloop.clone();
