@@ -16,7 +16,7 @@ Linux 9 and 10 (RPM) and Debian (.deb). What comes next is in
 [ROADMAP.md](ROADMAP.md).
 
 **Using it:** the [User's Guide](docs/USERS-GUIDE.md) (also as a
-[PDF](docs/Entanglement-Users-Guide-0.9.1.pdf)) covers installing, firewalls,
+[PDF](docs/Entanglement-Users-Guide-0.9.2.pdf)) covers installing, firewalls,
 the client, the web access and administration.
 
 ## Goals

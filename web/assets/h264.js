@@ -5,8 +5,10 @@
 // So this one is used with every noVNC.
 //
 // Pictures are decoded in software where the browser lets us choose. If they
-// still come out blank, or cannot be decoded, the page is told (`onBroken`)
-// and goes on without H.264.
+// still come out blank, cannot be decoded or do not come out at all, the page
+// is told (`onBroken`) and goes on without H.264. Chromium 159 keeps each
+// picture until the next one is there; since noVNC reads on only once a
+// picture is drawn, that would never come. So `supported` tries one first.
 //
 // Each rectangle: its length, flags (1: start this rectangle's decoder
 // afresh, 2: all of them), then H.264 (Annex B). Pictures are decoded in
@@ -35,10 +37,49 @@ export async function supported() {
                 return false;
             }
         }
-        return true;
+        return await givesPictures();
     } catch {
         return false;
     }
+}
+
+// One picture, 64×64, red (High profile).
+const SAMPLE = [
+    'AAAAAWdkAAqstCE2AiAAAAMAIAAAB5HiRNQAAAABaO8PywAAAWWIhAS/5P8F4PqBgWCN/2/KLIi9',
+    'IyN72S6yDpX6PEcDXpPw8mLEiG0B5w==',
+].join('');
+// How long a picture may take to come out.
+const SLOW = 2000;
+
+// Whether the browser gives a picture without waiting for the next one, and
+// the right one.
+function givesPictures() {
+    return new Promise((resolve) => {
+        const data = Uint8Array.from(atob(SAMPLE), (c) => c.charCodeAt(0));
+        const picture = document.createElement('canvas');
+        picture.width = picture.height = 64;
+        let timer = null;
+        const done = (ok, why) => {
+            if (timer === null) return;
+            clearTimeout(timer);
+            timer = null;
+            if (!ok) console.info(`H.264: not used, the browser ${why}`);
+            if (decoder.state !== 'closed') decoder.close();
+            resolve(ok);
+        };
+        const decoder = new VideoDecoder({
+            output: (frame) => {
+                picture.getContext('2d').drawImage(frame, 0, 0);
+                frame.close();
+                const [r, g] = picture.getContext('2d').getImageData(32, 32, 1, 1).data;
+                done(r > 200 && g < 60, 'decodes it wrongly');
+            },
+            error: () => done(false, 'cannot decode it'),
+        });
+        timer = setTimeout(() => done(false, 'holds pictures back'), SLOW);
+        decoder.configure({ codec: codecOf(data), optimizeForLatency: true, hardwareAcceleration: HARDWARE });
+        decoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: 0, data }));
+    });
 }
 
 // Whether a picture is what a decoder that failed leaves: all of it the
@@ -160,6 +201,12 @@ class Context {
             return;
         }
         this.waiting.push(picture);
+        setTimeout(() => {
+            if (this.waiting.includes(picture)) {
+                console.warn('H.264: the browser holds pictures back');
+                this.fail();
+            }
+        }, SLOW);
         this.decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: this.time, data }));
         this.time += 1;
     }

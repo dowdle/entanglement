@@ -2,7 +2,7 @@
 
 # Entanglement User's Guide
 
-Version 0.9.1 · December 2026
+Version 0.9.2 · December 2026
 
 Entanglement is free software, licensed under the GNU General Public
 License, version 3 or later. Source code and packages:
@@ -142,26 +142,26 @@ There are three packages:
 **On Fedora:**
 
 ```
-sudo dnf install ./entanglement-server-0.9.1-1.fc45.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.2-1.fc45.x86_64.rpm
 ```
 
 **On Enterprise Linux 10** (RHEL 10, AlmaLinux, Rocky Linux):
 
 ```
-sudo dnf install ./entanglement-server-0.9.1-1.el10.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.2-1.el10.x86_64.rpm
 ```
 
 **On Enterprise Linux 9** (GNOME only: its KDE Plasma 5 cannot be
 shared):
 
 ```
-sudo dnf install ./entanglement-server-0.9.1-1.el9.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.2-1.el9.x86_64.rpm
 ```
 
 **On Debian:**
 
 ```
-sudo apt install ./entanglement-server_0.9.1-1_amd64.deb
+sudo apt install ./entanglement-server_0.9.2-1_amd64.deb
 ```
 
 On Enterprise Linux, **web access** (noVNC) and **KDE Plasma** come from
@@ -215,10 +215,10 @@ starting screen size, the session limit, and more. See
 On the server, after the server package:
 
 ```
-sudo dnf install ./entanglement-web-0.9.1-1.fc45.x86_64.rpm     # Fedora
-sudo dnf install ./entanglement-web-0.9.1-1.el10.x86_64.rpm     # EL 10
-sudo dnf install ./entanglement-web-0.9.1-1.el9.x86_64.rpm      # EL 9
-sudo apt install ./entanglement-web_0.9.1-1_amd64.deb           # Debian
+sudo dnf install ./entanglement-web-0.9.2-1.fc45.x86_64.rpm     # Fedora
+sudo dnf install ./entanglement-web-0.9.2-1.el10.x86_64.rpm     # EL 10
+sudo dnf install ./entanglement-web-0.9.2-1.el9.x86_64.rpm      # EL 9
+sudo apt install ./entanglement-web_0.9.2-1_amd64.deb           # Debian
 ```
 
 (On Enterprise Linux, with EPEL on: section 4.1.)
@@ -265,9 +265,9 @@ within 15 minutes, logins from that address are refused for a while.
 On each person's computer:
 
 ```
-sudo dnf install ./entanglement-client-0.9.1-1.fc45.x86_64.rpm   # Fedora
-sudo dnf install ./entanglement-client-0.9.1-1.el10.x86_64.rpm   # EL 10
-sudo apt install ./entanglement-client_0.9.1-1_amd64.deb         # Debian
+sudo dnf install ./entanglement-client-0.9.2-1.fc45.x86_64.rpm   # Fedora
+sudo dnf install ./entanglement-client-0.9.2-1.el10.x86_64.rpm   # EL 10
+sudo apt install ./entanglement-client_0.9.2-1_amd64.deb         # Debian
 ```
 
 There is no client for Enterprise Linux 9 (its GTK and libadwaita are
@@ -682,7 +682,7 @@ The small tab at the **top center** of the page opens the menu:
 | Menu item | What it does |
 |---|---|
 | **Full Screen** | uses the whole screen for the desktop |
-| **Use Video for Moving Pictures** | sends moving pictures as H.264 video (on by default; not shown where the browser cannot play it). Off, they come as JPEG pictures, which need more network capacity. |
+| **Use Video for Moving Pictures** | sends moving pictures as H.264 video (on by default; not shown where the browser cannot play it, or not at once, such as Chrome 159). Off, they come as JPEG pictures, which need more network capacity. |
 | **Play Sound** | plays the session's sound in the browser (on by default) |
 | **Use Microphone** | lets applications in the session use the browser's microphone. The browser asks your permission first; 🎙 on the menu tab shows when it is in use. |
 | **Send Ctrl+Alt+Del** | sends that key combination, which the browser or your computer would otherwise catch |
@@ -1129,7 +1129,7 @@ really used.
 | "Unknown server" appears again for a known server | The server's identity changed: ask your administrator before trusting it. |
 | The browser cannot reach the page | Is web access on (`systemctl status entanglement-web`) and is port 8443 open in the server's firewall? |
 | Web login fails, but SSH works | The SSH server must accept passwords from `localhost` (section 4.2). See `journalctl -u entanglement-web`. |
-| The browser's screen turns green or breaks up while something moves | Update the server to 0.9.0 or newer. Otherwise turn off **Use Video for Moving Pictures** in the web menu. |
+| The browser's screen freezes, turns green or breaks up while something moves | Update the server to 0.9.2 or newer, and reload the page with Ctrl+Shift+R. Otherwise turn off **Use Video for Moving Pictures** in the web menu. |
 | The browser warns about the certificate | Expected with the self-signed certificate; configure a real one (section 4.2). |
 | "KDE Plasma 5 cannot be shared" | Plasma 5 (Enterprise Linux 9 has 5.27) sends no picture of a screen with no display; use GNOME there. |
 | KDE Plasma sessions fail on Debian 13 | Plasma 6.3 needs a graphics card with 3D acceleration on the server; use GNOME there. |
@@ -1281,8 +1281,15 @@ are at <https://github.com/dowdle/entanglement/releases>. Sessions that are
 running during an upgrade keep the old version until they end. How to
 install or upgrade is in [chapter 4](#4-installing).
 
-### 0.9.1 (December 2026)
+### 0.9.2 (December 18, 2026)
 
+(0.9.1 was a test version with the second change only.)
+
+- **Web access no longer freezes in Chrome 159** and browsers made from the
+  same Chromium version. They hold each video picture back until the next
+  one arrives, so the page stopped as soon as something moved. It now tries
+  one picture first, and uses JPEG pictures in such browsers. If a browser
+  starts holding pictures back later, the page goes on with JPEG too.
 - **Copy and paste of formatted text and pictures in the web page**, both
   ways, as far as browsers allow it. See
   [Copy and paste in the browser](#72-copy-and-paste-in-the-browser).
@@ -1749,7 +1756,7 @@ Yes, on both desktops: see [spikes/README.md](../spikes/README.md).
             GNOME session, both ways; a 30-second transfer is not given up by
             Mutter or KWin; disconnecting. Test tools: `vm/gtkclip.py`,
             `vm/richvnc.py`.
-    - The same in the web page, for 0.9.1 (2026-12-18):
+    - The same in the web page, for 0.9.2 (2026-12-18):
         - `web/assets/clipboard.js` speaks the same messages (tests:
             `node --test web/tests/`); they go into noVNC's WebSocket between its
             own messages. Sessions without them keep noVNC's clipboard (text).
@@ -1892,6 +1899,14 @@ Yes, on both desktops: see [spikes/README.md](../spikes/README.md).
             error makes the page go on with JPEG. Tested in Chromium with
             `drawImage` replaced by one that paints green: one picture, not
             shown, then JPEG. Menu switch **Use Video for Moving Pictures**.
+        - Chromium 159 (Google Chrome too) gives a decoded picture only once the
+            next one is there, whatever `optimizeForLatency`, AVCC instead of
+            Annex B, or an end-of-sequence unit say (158, 156 and Firefox 162 do
+            not). noVNC reads on only when a picture is drawn: the page froze, in
+            0.9.0 and before too. Since 0.9.2 the page decodes a small sample
+            first, and gives up on H.264 when a picture takes over 2 s. Test:
+            `vm/webvideo.py`. To do: H.264 for these browsers, for example with
+            the agent sending each picture twice (`Encoder::nudge` does that).
         - noVNC knows (issue 2111, proposed fix 2119): tested with our
             recording, and the result posted there (2026-12-18).
     - Debian test VM (`entanglement-deb`, Debian 13, GNOME 48, Plasma 6.3)

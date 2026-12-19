@@ -21,8 +21,8 @@ installH264(RFB);
 wantH264(false);
 h264Supported().then((ok) => {
     h264 = ok;
-    wantH264(h264 && videoOn);
     $('video').hidden = !ok;
+    changeVideo();
 });
 // Tells the server whether to send H.264 from now on, and has it send the
 // whole screen again.
@@ -389,9 +389,12 @@ async function sessionCopied(offer, formats) {
     offerToTake(null);
     if (!formats) return;
     const asked = [...TYPES.keys()].filter((f) => formats & f).map((f) => [f, peer.fetch(offer, f)]);
-    const blobs = asked.map(([f, p]) => [f, p.then((d) => {
+    const blobs = asked.map(([f, p]) => [f, p.then(async (d) => {
         if (!d) throw new Error('the session did not give it');
-        return new Blob([d], { type: TYPES.get(f) });
+        const b = new Blob([d], { type: TYPES.get(f) });
+        // (With a broken picture, Chromium keeps the rest for the next copy.)
+        if (f === PNG) (await createImageBitmap(b)).close();
+        return b;
     })]);
     blobs.forEach(([, b]) => b.catch(() => {}));
     const written = write(blobs);
