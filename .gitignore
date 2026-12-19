@@ -11,6 +11,7 @@ target/
 !/vm/richvnc.py
 !/vm/webclip.py
 !/vm/webvideo.py
+!/vm/movie.py
 !/vm/webclip-firefox.py
 !/vm/h264vnc.py
 !/vm/bwvnc.py

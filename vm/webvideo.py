@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # Moving pictures in the web page, in a headless Chromium started with
-# --remote-debugging-port=9222 (as dev; alice's GNOME session, gtkclip.py in
-# /tmp, pictures in /tmp/c). Usage: webvideo.py PASSWORD
+# --remote-debugging-port=9222 (as dev; alice's GNOME session, movie.py in
+# /tmp). Usage: webvideo.py PASSWORD
 import base64, hashlib, json, os, socket, struct, subprocess, sys, time, urllib.request
 p = [p for p in json.load(urllib.request.urlopen("http://127.0.0.1:9222/json")) if p["type"] == "page"][0]
 host, path = p["webSocketDebuggerUrl"][5:].split("/", 1); h, port = host.split(":")
@@ -45,13 +45,15 @@ for i in range(20):
     if js("entanglement.rfb?._rfbConnectionState") == "connected": break
 time.sleep(3); js("entanglement.rfb.sendKey(0xff1b)"); time.sleep(2)  # (out of GNOME's overview)
 js("{const d=entanglement.rfb._decoders;window.n={};for(const [k,v] of Object.entries(d)){const f=v.decodeRect.bind(v);v.decodeRect=(...a)=>{const r=f(...a);if(r)n[k]=(n[k]||0)+1;return r}};1}")
-def count(s): js("window.n={};1"); time.sleep(s); return js("JSON.stringify(n)")
-def key2(): js("entanglement.rfb.sendKey(0xffeb)")  # GNOME's overview opens and closes: things move
 def moving(s):
-    js("window.n={};1")
-    for i in range(s): key2(); time.sleep(1)
-    return js("JSON.stringify([n, entanglement.rfb._flushing, entanglement.h264])")
-print(js("navigator.userAgent.match(/Chrome.\\d+/)[0]"), "(decoders: 50 H.264, 7 JPEG, 16 ZRLE; stuck; H.264 used)")
-print("moving:", moving(8))
-js("import('/h264.js').then(m=>{m.want(true);entanglement.rfb._sendEncodings()})")
-print("H.264 forced on:", moving(8)); print("after:", moving(6))
+    js("window.n={};1"); seen = set()
+    for i in range(s):
+        time.sleep(1)
+        seen.add(js("(()=>{const c=document.querySelector('#screen canvas')||document.querySelector('canvas'),d=c.getContext('2d').getImageData(c.width/4,c.height/4,c.width/2,c.height/2).data;let h=0,g=0;for(let k=0;k<d.length;k+=388){h=(h*31+d[k])>>>0;if(d[k]<9&&d[k+1]>120&&d[k+2]<9)g++}return h+(g>99?' GREEN':'')})()"))
+    return f"{js('JSON.stringify(n)')} different pictures {len(seen)} of {s}{' GREEN' if any('GREEN' in str(x) for x in seen) else ''}, stuck {js('entanglement.rfb._flushing')}, H.264 used {js('entanglement.h264')}"
+def movie(on): subprocess.run(U + (["systemd-run", "--user", "--quiet", "--collect", "--unit=movie", "python3", "/tmp/movie.py"] if on else ["systemctl", "--user", "stop", "movie"]))
+print(js("navigator.userAgent.match(/Chrome.\\d+/)[0]"), "(decoders: 50 H.264, 7 JPEG, 16 ZRLE)")
+movie(True); time.sleep(4)
+print("moving:", moving(12))
+js("document.getElementById('video').querySelector('input')?.click() ?? document.getElementById('video').click()"); time.sleep(1)
+print("video switched off:", moving(8)); movie(False)
