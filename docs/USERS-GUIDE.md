@@ -2,7 +2,7 @@
 
 # Entanglement User's Guide
 
-Version 0.9.3 · December 2026
+Version 0.9.4 · December 2026
 
 Entanglement is free software, licensed under the GNU General Public
 License, version 3 or later. Source code and packages:
@@ -105,17 +105,18 @@ offers (see 6.2).
 - Enterprise Linux 10 (RHEL, AlmaLinux, Rocky Linux): GNOME; KDE Plasma and web access from EPEL
 - Enterprise Linux 9 (RHEL, AlmaLinux, Rocky Linux): GNOME only (its KDE Plasma 5.27 cannot share a screen); web access from EPEL; no client
 - Debian 13: GNOME and KDE Plasma
+- Ubuntu 26.04 LTS: GNOME (as Ubuntu sets it up, with its dock) and KDE Plasma
 
 **Desktops on the server**
 
 - GNOME: 40 or newer
-- KDE Plasma: 6 or newer; before 6.8 (Debian 13 has 6.3) the server needs a graphics card with 3D acceleration
+- KDE Plasma: 6 or newer; before 6.8 (Debian 13 has 6.3, Ubuntu 26.04 has 6.6) the server needs a graphics card with 3D acceleration
 
 **Client computers**
 
 - Fedora 41 or newer: packages for Fedora 45
 - Enterprise Linux 10: packages for Enterprise Linux 10
-- Debian 13 or newer: packages for Debian 13
+- Debian 13 or newer, Ubuntu 26.04 LTS or newer: packages for Debian 13
 - Other Linux: GTK 4.16 and libadwaita 1.5 or newer, built from the source
 
 **Web browsers**
@@ -142,26 +143,26 @@ There are three packages:
 **On Fedora:**
 
 ```
-sudo dnf install ./entanglement-server-0.9.3-1.fc45.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.4-1.fc45.x86_64.rpm
 ```
 
 **On Enterprise Linux 10** (RHEL 10, AlmaLinux, Rocky Linux):
 
 ```
-sudo dnf install ./entanglement-server-0.9.3-1.el10.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.4-1.el10.x86_64.rpm
 ```
 
 **On Enterprise Linux 9** (GNOME only: its KDE Plasma 5 cannot be
 shared):
 
 ```
-sudo dnf install ./entanglement-server-0.9.3-1.el9.x86_64.rpm
+sudo dnf install ./entanglement-server-0.9.4-1.el9.x86_64.rpm
 ```
 
-**On Debian:**
+**On Debian and Ubuntu** (the same packages):
 
 ```
-sudo apt install ./entanglement-server_0.9.3-1_amd64.deb
+sudo apt install ./entanglement-server_0.9.4-1_amd64.deb
 ```
 
 On Enterprise Linux, **web access** (noVNC) and **KDE Plasma** come from
@@ -199,7 +200,7 @@ but does not start it:
 
 ```
 sudo systemctl enable --now sshd       # Fedora
-sudo systemctl enable --now ssh        # Debian
+sudo systemctl enable --now ssh        # Debian, Ubuntu
 ```
 
 Nothing else needs to be started: each person's session starts on its own
@@ -215,10 +216,10 @@ starting screen size, the session limit, and more. See
 On the server, after the server package:
 
 ```
-sudo dnf install ./entanglement-web-0.9.3-1.fc45.x86_64.rpm     # Fedora
-sudo dnf install ./entanglement-web-0.9.3-1.el10.x86_64.rpm     # EL 10
-sudo dnf install ./entanglement-web-0.9.3-1.el9.x86_64.rpm      # EL 9
-sudo apt install ./entanglement-web_0.9.3-1_amd64.deb           # Debian
+sudo dnf install ./entanglement-web-0.9.4-1.fc45.x86_64.rpm     # Fedora
+sudo dnf install ./entanglement-web-0.9.4-1.el10.x86_64.rpm     # EL 10
+sudo dnf install ./entanglement-web-0.9.4-1.el9.x86_64.rpm      # EL 9
+sudo apt install ./entanglement-web_0.9.4-1_amd64.deb           # Debian, Ubuntu
 ```
 
 (On Enterprise Linux, with EPEL on: section 4.1.)
@@ -265,9 +266,9 @@ within 15 minutes, logins from that address are refused for a while.
 On each person's computer:
 
 ```
-sudo dnf install ./entanglement-client-0.9.3-1.fc45.x86_64.rpm   # Fedora
-sudo dnf install ./entanglement-client-0.9.3-1.el10.x86_64.rpm   # EL 10
-sudo apt install ./entanglement-client_0.9.3-1_amd64.deb         # Debian
+sudo dnf install ./entanglement-client-0.9.4-1.fc45.x86_64.rpm   # Fedora
+sudo dnf install ./entanglement-client-0.9.4-1.el10.x86_64.rpm   # EL 10
+sudo apt install ./entanglement-client_0.9.4-1_amd64.deb         # Debian, Ubuntu
 ```
 
 There is no client for Enterprise Linux 9 (its GTK and libadwaita are
@@ -351,7 +352,7 @@ sudo firewall-cmd --permanent --add-service=ssh
 sudo firewall-cmd --reload
 ```
 
-**Debian** has no firewall turned on by default, so nothing needs to
+**Debian** and **Ubuntu** have no firewall turned on by default, so nothing needs to
 change. If you use **ufw**:
 
 ```
@@ -1132,7 +1133,7 @@ really used.
 | The browser's screen freezes, turns green or breaks up while something moves | Update the server to 0.9.3 or newer, and reload the page with Ctrl+Shift+R. Otherwise turn off **Use Video for Moving Pictures** in the web menu. |
 | The browser warns about the certificate | Expected with the self-signed certificate; configure a real one (section 4.2). |
 | "KDE Plasma 5 cannot be shared" | Plasma 5 (Enterprise Linux 9 has 5.27) sends no picture of a screen with no display; use GNOME there. |
-| KDE Plasma sessions fail on Debian 13 | Plasma 6.3 needs a graphics card with 3D acceleration on the server; use GNOME there. |
+| KDE Plasma sessions fail on Debian 13 or Ubuntu 26.04 | Plasma before 6.8 needs a graphics card with 3D acceleration on the server; use GNOME there. |
 | No sound in the client | The client plays sound with `pw-cat` (package `pipewire-utils` on Fedora, `pipewire-bin` on Debian). Check **Play Sound** in the menu. |
 | Typed characters come out wrong | With the client, the layout follows yours (GTK 4.18 or newer). With other viewers, set the session's keyboard layout to match your keyboard. |
 | "The server is full" | The server runs `max_sessions` sessions already; see `sudo entanglement-admin`. |
@@ -1280,6 +1281,13 @@ pre-release. The packages, with their SHA-256 checksums, and the full notes
 are at <https://github.com/dowdle/entanglement/releases>. Sessions that are
 running during an upgrade keep the old version until they end. How to
 install or upgrade is in [chapter 4](#4-installing).
+
+### 0.9.4 (in preparation)
+
+- **Ubuntu 26.04 LTS** is supported, with the packages for Debian 13.
+- **On Ubuntu, GNOME looks as it does when you log in at the computer:**
+  with Ubuntu's dock, theme, desktop icons and settings. Before, sessions
+  got GNOME without them.
 
 ### 0.9.3 (December 18, 2026)
 
@@ -1943,7 +1951,17 @@ Yes, on both desktops: see [spikes/README.md](../spikes/README.md).
     - Project URL (https://github.com/dowdle/entanglement) in the packages and the AppStream file;
         application IDs io.github.dowdle.Entanglement (client) and
         io.github.dowdle.Entanglement.Agent, after the GitHub account.
-    - Later: Ubuntu.
+    - Ubuntu 26.04 LTS (GNOME 50, Plasma 6.6), done 2026-12-18 for 0.9.4: the
+        Debian 13 packages install and run as they are. Tested: both desktops,
+        web access (Chromium 159: video, clipboard), the client with a shared
+        folder (Ubuntu's AppArmor lets bubblewrap and sshfs through).
+        - Its GNOME is a session of its own (`gnome-session --session=ubuntu`,
+            desktop `ubuntu:GNOME`, shell mode `ubuntu`), which Entanglement now
+            starts where it is installed (GNOME 49 or newer). The mode must keep
+            its name (the dock's icon), so the one without the sharing button is
+            made from the installed one at each start, in
+            `/run/entanglement/share`, which only these sessions look in.
+        - Not tested: sound, GNOME's screen lock, older Ubuntu releases.
     - Enterprise Linux 10 packages (RHEL 10, AlmaLinux, Rocky Linux,
         CentOS Stream 10), done 2026-12-06: the Fedora spec builds unchanged
         in an AlmaLinux 10 container (`el10build` in the Fedora VM, EPEL and
@@ -2129,7 +2147,7 @@ Yes, on both desktops: see [spikes/README.md](../spikes/README.md).
         change matters only where Plasma is older than 6. Version numbers: a code change raises the
         version (0.1.x for fixes), the release after the dash is only for
         rebuilds of the same code. 0.1.1 was a test build only.
-    - Later: Ubuntu.
+    - Ubuntu: see above (stage 8).
 
 ### 12.10 Stage 8a: Small features before stage 9 — done 2026-12-08, released in 0.1.8
 - Supported systems, shown where people connect:

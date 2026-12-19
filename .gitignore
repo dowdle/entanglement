@@ -22,6 +22,10 @@ target/
 /vm/debian/*
 !/vm/debian/ssh.sh
 !/vm/debian/sync.sh
+!/vm/ubuntu/
+/vm/ubuntu/*
+!/vm/ubuntu/ssh.sh
+!/vm/ubuntu/sync.sh
 !/vm/el10/
 /vm/el10/*
 !/vm/el10/ssh.sh

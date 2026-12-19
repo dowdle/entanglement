@@ -29,7 +29,7 @@ xdotool):
 - `vm/sync.sh` copies the source tree to `~/entanglement` in the VM; then
   `vm/ssh.sh 'cd entanglement && cargo build --release'`.
 - Test users: `alice` (usually GNOME) and `bob` (usually Plasma). Both
-  (bob since stage 10.3) also accept the password `entangle-test-1` over SSH
+  (bob since stage 10.3) also accept the password in `vm/test-password` (not in git) over SSH
   (`/etc/ssh/sshd_config.d/60-entanglement-test.conf`), to test the
   client's password dialog.
 - The client is tested inside bob's Plasma session (GTK's popovers need a
@@ -94,7 +94,7 @@ also in the libvirt user session, for the .deb packages and older desktops.
   working GPU to cast the screen (without one it crashes). The domain must
   not pin `device='virtio-vga'`, or libvirt does not pick `virtio-vga-gl`.
 - Test users as in the Fedora VM: alice (uid 1001, also the password
-  `entangle-test-1` over SSH) and bob (1002); `~/view.sh` is
+  in `vm/test-password` (not in git) over SSH) and bob (1002); `~/view.sh` is
   `vm/view-test.sh`. Note: KWin's socket is `wayland-0` here, `wayland-1`
   on Fedora.
 - Snapshot **clean-desktops**: updated, desktops and test users, no
@@ -102,6 +102,29 @@ also in the libvirt user session, for the .deb packages and older desktops.
 - Building: Rust from rustup (`. ~/.cargo/env`), then
   `packaging/build-deb.sh`; installed with `sudo apt install
   ./target/packages/*.deb`. After building there, copy `Cargo.lock` back.
+
+
+# Ubuntu test VM
+
+`entanglement-ubuntu`: Ubuntu 26.04 LTS with GNOME 50 (Ubuntu's own session)
+and KDE Plasma 6.6, also in the libvirt user session.
+
+- Log in: `vm/ubuntu/ssh.sh` (user `dev`, passwordless sudo, the same key;
+  SSH on 127.0.0.1:2226). `vm/ubuntu/sync.sh` copies the source tree there.
+  Run one VM at a time. Shutting down takes 90 s (multipathd).
+- Made from `ubuntu-26.04-server-cloudimg-amd64.img` (2026-12-14; SHA256SUMS'
+  signature checked, key D2EB 4462 6FDD C30B 513D 5BB7 1A5D 6C4C 7DB8 7C81)
+  with a cloud-init seed (`vm/ubuntu/seed/`); 4 CPUs, 8 GB, 40 GB, virgl 3D
+  like the Debian VM. `ubuntu-desktop-minimal` and `kde-plasma-desktop`;
+  default target multi-user.
+- Test users alice (1001) and bob (1002), as in the other VMs.
+- Rust from Ubuntu's `rustup` package (its own 1.93 is too old), then
+  `packaging/build-deb.sh`. The .debs built on Debian 13 are the ones
+  published: they install and run here too.
+- Chromium is a snap: its `--user-data-dir` must be in
+  `~/snap/chromium/common`, and the command is `chromium`.
+- Snapshot **clean-desktops**: updated, desktops, build tools and test
+  users, no Entanglement (nor rustup and Chromium).
 
 
 # EL10 test VM
@@ -117,7 +140,7 @@ also in the libvirt user session, for the .deb packages and older desktops.
   cloud-init seed (`vm/el10/seed/`); 4 CPUs, 8 GB, 40 GB, virgl 3D like the
   Debian VM. EPEL and CRB are enabled; groups "Server with GUI" and
   "KDE Plasma Workspaces"; default target multi-user; firewalld is on.
-- Test users alice (1001, SSH password `entangle-test-1`) and bob (1002);
+- Test users alice (1001, SSH password in `vm/test-password` (not in git)) and bob (1002);
   `dev` can SSH to both, bob can SSH to alice (for the client). KWin's
   socket is `wayland-0`. bob's Plasma auto-lock is off.
 - EL10 has no X server: no Xvfb, TigerVNC or xdotool, so `view-test.sh`
@@ -173,7 +196,8 @@ drops drive.py's viewer: run it again.
 
 To see the client or the web page, run them inside alice's session, connected
 to bob's (alice has an SSH key for bob; for the web page, bob has the
-password `entangle-test-1` too — logging in to alice's own session from
+password in
+`vm/test-password` (not in git) too — logging in to alice's own session from
 inside it squeezes her screen): `sudo -u alice XDG_RUNTIME_DIR=/run/user/1001
 systemd-run --user --collect --unit=qa-client entanglement bob@localhost`,
 or `... --unit=qa-ff firefox --profile /tmp/bw/ffprofile-alice

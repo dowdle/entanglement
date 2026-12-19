@@ -7,16 +7,16 @@ up the same session later from anywhere.
 
 Inspired by how ThinLinc works, but Wayland-native and fully open source.
 
-**Status: 0.9.0, in regular use; feedback before 1.0 is welcome.** Log in over SSH with the Linux
+**Status: 0.9.4, in regular use; feedback before 1.0 is welcome.** Log in over SSH with the Linux
 client, any VNC viewer or a web browser, get your own headless GNOME or KDE
 Plasma session, disconnect, come back to it later. Sound and microphone,
 copy and paste (text, formatted text and pictures), a shared folder and
 H.264 for moving pictures work. There are packages for Fedora, Enterprise
-Linux 9 and 10 (RPM) and Debian (.deb). What comes next is in
+Linux 9 and 10 (RPM), and Debian and Ubuntu (.deb). What comes next is in
 [ROADMAP.md](ROADMAP.md).
 
 **Using it:** the [User's Guide](docs/USERS-GUIDE.md) (also as a
-[PDF](docs/Entanglement-Users-Guide-0.9.3.pdf)) covers installing, firewalls,
+[PDF](docs/Entanglement-Users-Guide-0.9.4.pdf)) covers installing, firewalls,
 the client, the web access and administration.
 
 ## Goals
@@ -98,7 +98,8 @@ libadwaita (1.5 or newer) development files (`gtk4-devel libadwaita-devel`,
 `packaging/build-rpm.sh` (Fedora; first `sudo dnf builddep
 packaging/entanglement.spec`) and `packaging/build-deb.sh` (Debian 13,
 Ubuntu 25.04 or newer; its first lines list the build dependencies, and it
-needs Rust 1.88 or newer, which Debian 13 has only through rustup) build
+needs Rust 1.96 or newer, which Debian 13 and Ubuntu 26.04 have only
+through rustup) build
 three packages each into `target/packages`:
 
 | Package | Contents |
@@ -109,7 +110,7 @@ three packages each into `target/packages`:
 
 The RPM build is offline once the crates are vendored (the script does
 that) and runs the tests. Removing `entanglement-server` logs everyone out.
-Both are tested in VMs (Fedora 45; Debian 13 with GNOME 48 and Plasma 6.3):
+Both are tested in VMs (Fedora 45; Debian 13 with GNOME 48 and Plasma 6.3; Ubuntu 26.04):
 sessions on both desktops, the client, and web access.
 
 On Debian and Ubuntu, `entanglement-server` adds a udev rule that lets

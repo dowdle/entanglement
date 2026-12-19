@@ -518,7 +518,17 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
   - Project URL (https://github.com/dowdle/entanglement) in the packages and the AppStream file;
     application IDs io.github.dowdle.Entanglement (client) and
     io.github.dowdle.Entanglement.Agent, after the GitHub account.
-  - Later: Ubuntu.
+  - Ubuntu 26.04 LTS (GNOME 50, Plasma 6.6), done 2026-12-18 for 0.9.4: the
+    Debian 13 packages install and run as they are. Tested: both desktops,
+    web access (Chromium 159: video, clipboard), the client with a shared
+    folder (Ubuntu's AppArmor lets bubblewrap and sshfs through).
+    - Its GNOME is a session of its own (`gnome-session --session=ubuntu`,
+      desktop `ubuntu:GNOME`, shell mode `ubuntu`), which Entanglement now
+      starts where it is installed (GNOME 49 or newer). The mode must keep
+      its name (the dock's icon), so the one without the sharing button is
+      made from the installed one at each start, in
+      `/run/entanglement/share`, which only these sessions look in.
+    - Not tested: sound, GNOME's screen lock, older Ubuntu releases.
   - Enterprise Linux 10 packages (RHEL 10, AlmaLinux, Rocky Linux,
     CentOS Stream 10), done 2026-12-06: the Fedora spec builds unchanged
     in an AlmaLinux 10 container (`el10build` in the Fedora VM, EPEL and
@@ -704,7 +714,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
     change matters only where Plasma is older than 6. Version numbers: a code change raises the
     version (0.1.x for fixes), the release after the dash is only for
     rebuilds of the same code. 0.1.1 was a test build only.
-  - Later: Ubuntu.
+  - Ubuntu: see above (stage 8).
 
 ## 8a. Small features before stage 9 — done 2026-12-08, released in 0.1.8
 - Supported systems, shown where people connect:

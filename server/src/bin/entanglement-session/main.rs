@@ -69,8 +69,18 @@ exec /usr/bin/startplasma-wayland"#;
 /// Enterprise Linux 9) do not run headless by themselves in a session with
 /// no seat ("Could not get seat for session"): their
 /// `org.gnome.Shell@wayland.service` gets `--headless` the same way. Runs
-/// as the user.
-const GNOME: &str = r#"v=$(gnome-shell --version 2>/dev/null | sed -n 's/^[^0-9]*\([0-9][0-9]*\).*/\1/p')
+/// as the user. With "ubuntu" as its argument: Ubuntu's own session, with
+/// the mode file from `ubuntu_mode_file`.
+const GNOME: &str = r#"if [ "$1" = ubuntu ]; then
+    d="$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@ubuntu.service.d"
+    mkdir -p "$d" && cat > "$d/entanglement.conf" <<'CONF' && systemctl --user daemon-reload
+[Service]
+ExecStart=
+ExecStart=/bin/sh -c 'exec env XDG_DATA_DIRS=/run/entanglement/share:$${XDG_DATA_DIRS:-/usr/local/share:/usr/share} /usr/bin/gnome-shell --mode=ubuntu'
+CONF
+    exec /usr/bin/gnome-session --session=ubuntu
+fi
+v=$(gnome-shell --version 2>/dev/null | sed -n 's/^[^0-9]*\([0-9][0-9]*\).*/\1/p')
 if [ "${v:-99}" -le 40 ]; then
     m=
     [ -f /usr/share/gnome-shell/modes/entanglement.json ] && m=--mode=entanglement
@@ -90,9 +100,53 @@ fi
 exec /usr/bin/gnome-session"#;
 
 const GNOME_UNDO: &str = r#"rm -f "$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@user.service.d/entanglement.conf" \
+    "$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@ubuntu.service.d/entanglement.conf" \
     "$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@wayland.service.d/entanglement.conf"
+[ "$DESKTOP_SESSION" != ubuntu ] || systemctl --user unset-environment DESKTOP_SESSION
 systemctl --user unset-environment GNOME_SHELL_SESSION_MODE
 exec systemctl --user daemon-reload"#;
+
+/// Ubuntu's GNOME session (its dock, theme and settings) is what its login
+/// screen starts: so does Entanglement, where it is installed and GNOME is
+/// 49 or newer (the shell's unit then takes the mode as its instance).
+/// Elsewhere: GNOME as it comes.
+fn has_ubuntu_session() -> bool {
+    [
+        "/usr/share/wayland-sessions/ubuntu.desktop",
+        "/usr/share/gnome-session/sessions/ubuntu.session",
+        "/usr/lib/systemd/user/org.gnome.Shell@.service",
+        UBUNTU_MODE,
+    ]
+    .iter()
+    .all(|f| Path::new(f).exists())
+}
+
+const UBUNTU_MODE: &str = "/usr/share/gnome-shell/modes/ubuntu.json";
+
+/// Ubuntu's mode with the panel of Entanglement's (see `GNOME`). It keeps
+/// the name "ubuntu", which the dock uses to find its icon, and so goes in
+/// a data folder that only Entanglement's sessions look in.
+fn ubuntu_mode_file() -> Result<()> {
+    let mode = ubuntu_mode(
+        &fs::read_to_string(UBUNTU_MODE)?,
+        &fs::read_to_string("/usr/share/gnome-shell/modes/entanglement.json")?,
+    )?;
+    let dir = Path::new("/run/entanglement/share/gnome-shell/modes");
+    fs::create_dir_all(dir)?;
+    // Other sessions may be starting: never half a file. (Not *.json: GNOME
+    // Shell would take it for a mode.)
+    let new = dir.parent().unwrap().join(format!("ubuntu.{}", std::process::id()));
+    fs::write(&new, mode)?;
+    fs::rename(&new, dir.join("ubuntu.json"))?;
+    Ok(())
+}
+
+fn ubuntu_mode(ubuntu: &str, entanglement: &str) -> Result<String> {
+    let mut mode: serde_json::Value = serde_json::from_str(ubuntu)?;
+    let ours: serde_json::Value = serde_json::from_str(entanglement)?;
+    mode.as_object_mut().context("not a session mode")?.insert("panel".into(), ours["panel"].clone());
+    Ok(serde_json::to_string_pretty(&mode)?)
+}
 
 /// Undoes PLASMA's changes when the session ends: the runtime folder
 /// outlives it if the user stays logged in (over SSH, or lingering), and a
@@ -188,7 +242,15 @@ fn run(name: &str) -> Result<()> {
     }
     eprintln!("starting {} ({width}x{height}) for {}", desktop.title(), user.name);
 
+    let ubuntu = desktop == Desktop::Gnome && has_ubuntu_session();
+    if ubuntu {
+        eprintln!("GNOME: Ubuntu's session");
+        if let Err(e) = ubuntu_mode_file() {
+            eprintln!("GNOME Shell keeps its screen sharing button: {e:#}");
+        }
+    }
     let xdg_desktop = match desktop {
+        Desktop::Gnome if ubuntu => "ubuntu",
         Desktop::Gnome => "gnome",
         Desktop::Plasma => "KDE",
     };
@@ -204,8 +266,20 @@ fn run(name: &str) -> Result<()> {
         ("LOGNAME".into(), user.name.clone()),
         ("SHELL".into(), user.shell.display().to_string()),
         ("XDG_SESSION_TYPE".into(), "wayland".into()),
-        ("XDG_CURRENT_DESKTOP".into(), if desktop == Desktop::Gnome { "GNOME" } else { "KDE" }.into()),
+        (
+            "XDG_CURRENT_DESKTOP".into(),
+            match desktop {
+                Desktop::Gnome if ubuntu => "ubuntu:GNOME",
+                Desktop::Gnome => "GNOME",
+                Desktop::Plasma => "KDE",
+            }
+            .into(),
+        ),
     ];
+    if ubuntu {
+        // /etc/profile.d adds Ubuntu's folders to XDG_DATA_DIRS for it.
+        env.push(("DESKTOP_SESSION".into(), "ubuntu".into()));
+    }
     // LANG from the system; ENTANGLEMENT_TRACE (set on the unit) makes the
     // agent log every input event and screen update.
     for name in ["LANG", "ENTANGLEMENT_TRACE"] {
@@ -234,7 +308,7 @@ fn run(name: &str) -> Result<()> {
 
     let (w, h) = (width.to_string(), height.to_string());
     let mut desktop_proc = match desktop {
-        Desktop::Gnome => spawn_as(&user, &env, "/bin/sh", &["-c", GNOME]),
+        Desktop::Gnome => spawn_as(&user, &env, "/bin/sh", &["-c", GNOME, "sh", if ubuntu { "ubuntu" } else { "" }]),
         Desktop::Plasma => spawn_as(&user, &env, "/bin/sh", &["-c", PLASMA, "sh", &w, &h]),
     }
     .context("could not start the desktop")?;
@@ -590,3 +664,20 @@ fn disconnected_too_long(user: &User, minutes: u64) -> bool {
     viewers == 0 && now().saturating_sub(since) >= minutes * 60
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ubuntu_mode_keeps_all_but_the_panel() {
+        let ubuntu = r#"{"parentMode": "user", "enabledExtensions": ["ubuntu-dock@ubuntu.com"]}"#;
+        let ours = include_str!("../../../../data/entanglement-gnome-shell-mode.json");
+        let m: serde_json::Value = serde_json::from_str(&ubuntu_mode(ubuntu, ours).unwrap()).unwrap();
+        assert_eq!(m["parentMode"], "user");
+        assert_eq!(m["enabledExtensions"][0], "ubuntu-dock@ubuntu.com");
+        let right = m["panel"]["right"].as_array().unwrap();
+        assert!(right.iter().any(|b| b == "quickSettings") && !right.iter().any(|b| b == "screenSharing"));
+        assert!(ubuntu_mode("[]", ours).is_err());
+    }
+}

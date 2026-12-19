@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.9.3
+Version:        0.9.4
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -25,8 +25,8 @@ URL:            https://github.com/dowdle/entanglement
 Source0:        %{name}-%{version}.tar.gz
 Source1:        %{name}-%{version}-vendor.tar.gz
 
-BuildRequires:  cargo >= 1.88
-BuildRequires:  rust >= 1.88
+BuildRequires:  cargo >= 1.96
+BuildRequires:  rust >= 1.96
 BuildRequires:  cargo-rpm-macros
 BuildRequires:  clang
 BuildRequires:  pkgconfig(libpipewire-0.3)
@@ -211,6 +211,9 @@ fi
 %endif
 
 %changelog
+* Sat Dec 19 2026 Entanglement developers - 0.9.4-1
+- Ubuntu: GNOME sessions are Ubuntu's own (its dock, theme and settings).
+
 * Fri Dec 18 2026 Entanglement developers - 0.9.3-1
 - Send H.264 as Constrained Baseline where the encoder can: Chrome shows its
   pictures at once, and keeps video in the web page.

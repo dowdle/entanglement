@@ -2,8 +2,9 @@
 # Builds Entanglement's .deb packages (entanglement-server, -web, -client)
 # from this source tree, for the Debian or Ubuntu release it runs on
 # (Debian 13, Ubuntu 25.04 or newer: GTK 4.16 and libadwaita 1.5 are
-# needed). Needs Rust 1.88 or newer (Debian 13's is older: rustup's
-# works), dpkg-dev and the build dependencies:
+# needed). Needs Rust 1.96 or newer (Debian 13's and Ubuntu 26.04's are
+# older: rustup's works, also from Ubuntu's rustup package), dpkg-dev and
+# the build dependencies. Packages built on Debian 13 also run on Ubuntu:
 #
 #   apt install build-essential dpkg-dev pkg-config clang \
 #     libpipewire-0.3-dev libpam0g-dev libxkbcommon-dev libopus-dev \
