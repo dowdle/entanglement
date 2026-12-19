@@ -17,7 +17,7 @@
 %endif
 
 Name:           entanglement
-Version:        0.9.2
+Version:        0.9.3
 Release:        1%{?dist}
 Summary:        Remote desktop sessions over SSH for GNOME and KDE Plasma
 License:        GPL-3.0-or-later
@@ -211,6 +211,10 @@ fi
 %endif
 
 %changelog
+* Fri Dec 18 2026 Entanglement developers - 0.9.3-1
+- Send H.264 as Constrained Baseline where the encoder can: Chrome shows its
+  pictures at once, and keeps video in the web page.
+
 * Fri Dec 18 2026 Entanglement developers - 0.9.2-1
 - entanglement-web: no H.264 for browsers that hold pictures back (Chrome
   159: the page froze as soon as something moved).

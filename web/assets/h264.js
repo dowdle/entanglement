@@ -6,9 +6,12 @@
 //
 // Pictures are decoded in software where the browser lets us choose. If they
 // still come out blank, cannot be decoded or do not come out at all, the page
-// is told (`onBroken`) and goes on without H.264. Chromium 159 keeps each
-// picture until the next one is there; since noVNC reads on only once a
-// picture is drawn, that would never come. So `supported` tries one first.
+// is told (`onBroken`) and goes on without H.264. Chromium (158 and 159 at
+// least) keeps each picture of the Main and High profiles until the next one
+// is there; since noVNC reads on only once a picture is drawn, that would
+// never come. So the server sends Constrained Baseline where its encoder can,
+// `supported` tries one such picture first, and `SLOW` catches the rest
+// (sessions from before 0.9.3, some hardware encoders).
 //
 // Each rectangle: its length, flags (1: start this rectangle's decoder
 // afresh, 2: all of them), then H.264 (Annex B). Pictures are decoded in
@@ -43,10 +46,10 @@ export async function supported() {
     }
 }
 
-// One picture, 64×64, red (High profile).
+// One picture, 64×64, red (Constrained Baseline, as the server sends).
 const SAMPLE = [
-    'AAAAAWdkAAqstCE2AiAAAAMAIAAAB5HiRNQAAAABaO8PywAAAWWIhAS/5P8F4PqBgWCN/2/KLIi9',
-    'IyN72S6yDpX6PEcDXpPw8mLEiG0B5w==',
+    'AAAAAWdCwAraEJsBEAAAAwAQAAADA8jxImoAAAABaM4PyAAAAWWIhAS///8EUUAARLfHAAEfWOAA',
+    'LCEnJyddddddddddddeA',
 ].join('');
 // How long a picture may take to come out.
 const SLOW = 2000;

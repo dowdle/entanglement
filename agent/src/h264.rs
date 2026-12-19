@@ -30,11 +30,17 @@ const ENCODERS: [(&str, &str); 6] = [
     ("v4l2h264enc", "NV12"),
 ];
 
+/// The profile asked for, where the encoder can make it. Chromium (158 and
+/// 159 at least) gives a decoded picture of the Main and High profiles only
+/// once the next one is there, so the web page would wait forever; with
+/// this one, at once. It takes about a tenth more data for a desktop.
+const BASELINE: &str = ",profile=constrained-baseline";
+
 /// The encoder this computer has (None: no H.264), found once: its name,
-/// the raw format it takes, and whether it holds each picture back until
-/// the next one comes (see `Encoder::nudge`).
-pub fn encoder() -> Option<(&'static str, &'static str, bool)> {
-    static FOUND: OnceLock<Option<(&str, &str, bool)>> = OnceLock::new();
+/// the raw format it takes, whether it holds each picture back until the
+/// next one comes (see `Encoder::nudge`), and whether it makes `BASELINE`.
+pub fn encoder() -> Option<(&'static str, &'static str, bool, bool)> {
+    static FOUND: OnceLock<Option<(&str, &str, bool, bool)>> = OnceLock::new();
     *FOUND.get_or_init(|| {
         if let Err(e) = gst::init() {
             eprintln!("H.264: GStreamer does not work: {e}");
@@ -46,12 +52,19 @@ pub fn encoder() -> Option<(&'static str, &'static str, bool)> {
             if gst::ElementFactory::find(name).is_none() {
                 continue;
             }
-            match Encoder::start(name, format, 64, 64, false, 1.0).and_then(|mut e| e.probe()) {
-                Ok(nudge) => {
-                    eprintln!("H.264: {name}{}", if nudge { " (one picture behind: nudged)" } else { "" });
-                    return Some((name, format, nudge));
+            for baseline in [true, false] {
+                match Encoder::start(name, format, 64, 64, false, baseline, 1.0).and_then(|mut e| e.probe()) {
+                    Ok(nudge) => {
+                        eprintln!(
+                            "H.264: {name}{}{}",
+                            if baseline { "" } else { " (not Constrained Baseline)" },
+                            if nudge { " (one picture behind: nudged)" } else { "" }
+                        );
+                        return Some((name, format, nudge, baseline));
+                    }
+                    Err(e) if !baseline => eprintln!("H.264: {name} does not work: {e:#}"),
+                    Err(_) => {}
                 }
-                Err(e) => eprintln!("H.264: {name} does not work: {e:#}"),
             }
         }
         eprintln!("H.264: no encoder (install x264 or OpenH264 for GStreamer); moving pictures go as ZRLE");
@@ -116,13 +129,13 @@ impl Encoder {
     /// `share`: the bit rate as a share of the usual.
     /// Its CPU time is added to `traffic`'s.
     pub fn new(width: usize, height: usize, share: f64, traffic: Option<Arc<Traffic>>) -> Result<Encoder> {
-        let (name, format, nudge) = encoder().context("no H.264 encoder")?;
-        let mut e = Encoder::start(name, format, width, height, nudge, share)?;
+        let (name, format, nudge, baseline) = encoder().context("no H.264 encoder")?;
+        let mut e = Encoder::start(name, format, width, height, nudge, baseline, share)?;
         e.traffic = traffic;
         Ok(e)
     }
 
-    fn start(name: &str, format: &str, width: usize, height: usize, nudge: bool, share: f64) -> Result<Encoder> {
+    fn start(name: &str, format: &str, width: usize, height: usize, nudge: bool, baseline: bool, share: f64) -> Result<Encoder> {
         // Each pipeline's source has its own name: its threads take it.
         static N: AtomicU64 = AtomicU64::new(1);
         let src_name = format!("h264e{}", N.fetch_add(1, Ordering::Relaxed));
@@ -133,9 +146,10 @@ impl Encoder {
         // frame rate is variable (0/1): a nominal one lets it out at once
         // (and saves the nudge's extra picture: stage 10.4).
         let rate = if name == "x264enc" { "60/1" } else { "0/1" };
+        let profile = if baseline { BASELINE } else { "" };
         let desc = format!(
             "appsrc name={src_name} is-live=true format=time caps=video/x-raw,format=BGRx,width={width},height={height},framerate={rate} \
-             ! videoconvert name=conv ! video/x-raw,format={format} ! {name} name=enc \
+             ! videoconvert name=conv ! video/x-raw,format={format} ! {name} name=enc ! video/x-h264{profile} \
              ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au \
              ! appsink name=sink sync=false"
         );
@@ -318,6 +332,11 @@ mod tests {
         assert_eq!(&au[..4], &[0, 0, 0, 1]);
         let types: Vec<u8> = au.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 0x1f).collect();
         assert!(types.contains(&7) && types.contains(&5), "{types:?}");
+        // The profile (after the SPS's type): Constrained Baseline.
+        if encoder().unwrap().3 {
+            let sps = au.windows(4).position(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 7).unwrap() + 4;
+            assert_eq!((au[sps], au[sps + 1] & 0x40), (66, 0x40));
+        }
         assert!(e.encode(&Frame::blank(130, 97), 130, 97).is_err());
         // Later pictures: one, or with nudging the last one's copy too.
         let aus = e.encode(&Frame::blank(130, 97), 128, 96).unwrap();

@@ -334,7 +334,7 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
       GNOME session, both ways; a 30-second transfer is not given up by
       Mutter or KWin; disconnecting. Test tools: `vm/gtkclip.py`,
       `vm/richvnc.py`.
-  - The same in the web page, for 0.9.2 (2026-12-18):
+  - The same in the web page, for 0.9.3 (2026-12-18):
     - `web/assets/clipboard.js` speaks the same messages (tests:
       `node --test web/tests/`); they go into noVNC's WebSocket between its
       own messages. Sessions without them keep noVNC's clipboard (text).
@@ -477,14 +477,17 @@ Yes, on both desktops: see [spikes/README.md](spikes/README.md).
       error makes the page go on with JPEG. Tested in Chromium with
       `drawImage` replaced by one that paints green: one picture, not
       shown, then JPEG. Menu switch **Use Video for Moving Pictures**.
-    - Chromium 159 (Google Chrome too) gives a decoded picture only once the
-      next one is there, whatever `optimizeForLatency`, AVCC instead of
-      Annex B, or an end-of-sequence unit say (158, 156 and Firefox 162 do
-      not). noVNC reads on only when a picture is drawn: the page froze, in
-      0.9.0 and before too. Since 0.9.2 the page decodes a small sample
-      first, and gives up on H.264 when a picture takes over 2 s. Test:
-      `vm/webvideo.py`. To do: H.264 for these browsers, for example with
-      the agent sending each picture twice (`Encoder::nudge` does that).
+    - Chromium gives a decoded picture of the Main and High profiles only
+      once the next one is there, whatever `optimizeForLatency`, AVCC
+      instead of Annex B, or an end-of-sequence unit say (measured: 158 and
+      159; Google Chrome 159 too; not Firefox 162). noVNC reads on only when
+      a picture is drawn: with x264 servers the page froze, in 0.9.0 and
+      before too. Constrained Baseline (what OpenH264 makes) comes out at
+      once, so since 0.9.3 every encoder is asked for it, and goes without
+      if it cannot. Size, x264 at the same quality: +9 % for a recorded
+      desktop, +12 to 22 % for test patterns. The page decodes a small
+      sample first, and gives up on H.264 when a picture takes over 2 s.
+      Test: `vm/webvideo.py`. Hardware encoders are not tested with this.
     - noVNC knows (issue 2111, proposed fix 2119): tested with our
       recording, and the result posted there (2026-12-18).
   - Debian test VM (`entanglement-deb`, Debian 13, GNOME 48, Plasma 6.3)
